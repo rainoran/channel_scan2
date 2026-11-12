@@ -1,5 +1,6 @@
 ﻿#include "EpgHtmlLite_PageKeywordSearch.hpp"
 #include "AutoReserveRuleStore.hpp"
+#include "DebugManager.h" // 検索ページのconfig.ini読込に限定した診断ログ
 
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -924,6 +925,8 @@ namespace
             std::ios::binary);
 
         if (!ifs) {
+            DebugLog(L"[LiteKeywordSearch] READ path=\"%ls\" status=OPEN_FAILED",
+                path.wstring().c_str());
             return false;
         }
 
@@ -932,6 +935,8 @@ namespace
             std::istreambuf_iterator<char>());
 
         if (bytes.empty()) {
+            DebugLog(L"[LiteKeywordSearch] READ path=\"%ls\" bytes=0 encoding=EMPTY result=OK",
+                path.wstring().c_str());
             return true;
         }
 
@@ -947,19 +952,19 @@ namespace
         if (bytes.size() >= 2 &&
             b0 == 0xFF &&
             b1 == 0xFE) {
-            return DecodeUtf16Le_(
-                bytes,
-                2,
-                out);
+            const bool ok = DecodeUtf16Le_(bytes, 2, out);
+            DebugLog(L"[LiteKeywordSearch] READ path=\"%ls\" bytes=%zu encoding=UTF16LE result=%u",
+                path.wstring().c_str(), bytes.size(), ok ? 1U : 0U);
+            return ok;
         }
 
         if (bytes.size() >= 2 &&
             b0 == 0xFE &&
             b1 == 0xFF) {
-            return DecodeUtf16Be_(
-                bytes,
-                2,
-                out);
+            const bool ok = DecodeUtf16Be_(bytes, 2, out);
+            DebugLog(L"[LiteKeywordSearch] READ path=\"%ls\" bytes=%zu encoding=UTF16BE result=%u",
+                path.wstring().c_str(), bytes.size(), ok ? 1U : 0U);
+            return ok;
         }
 
 #ifdef _WIN32
@@ -967,12 +972,15 @@ namespace
             b0 == 0xEF &&
             b1 == 0xBB &&
             b2 == 0xBF) {
-            return DecodeBytesByCodePage_(
+            const bool ok = DecodeBytesByCodePage_(
                 bytes.data() + 3,
                 bytes.size() - 3,
                 CP_UTF8,
                 MB_ERR_INVALID_CHARS,
                 out);
+            DebugLog(L"[LiteKeywordSearch] READ path=\"%ls\" bytes=%zu encoding=UTF8_BOM result=%u",
+                path.wstring().c_str(), bytes.size(), ok ? 1U : 0U);
+            return ok;
         }
 
         if (IsValidUtf8Bytes_(
@@ -984,18 +992,24 @@ namespace
                 CP_UTF8,
                 MB_ERR_INVALID_CHARS,
                 out)) {
+                DebugLog(L"[LiteKeywordSearch] READ path=\"%ls\" bytes=%zu encoding=UTF8_NO_BOM result=1",
+                    path.wstring().c_str(), bytes.size());
                 return true;
             }
         }
 
         // 日本語Windowsでは CP_ACP = CP932/Shift-JIS 相当。
         // UTF-8として妥当でない場合だけ ANSI 側へ落とす。
-        return DecodeBytesByCodePage_(
+        const bool ok = DecodeBytesByCodePage_(
             bytes.data(),
             bytes.size(),
             CP_ACP,
             0,
             out);
+        DebugLog(L"[LiteKeywordSearch] READ path=\"%ls\" bytes=%zu encoding=ACP codePage=%u result=%u",
+            path.wstring().c_str(), bytes.size(),
+            static_cast<unsigned int>(::GetACP()), ok ? 1U : 0U);
+        return ok;
 #else
         for (const char ch : bytes) {
             out.push_back(
@@ -1088,6 +1102,8 @@ namespace
         if (configPath.empty() ||
             !std::filesystem::exists(configPath, ec) ||
             ec) {
+            DebugLog(L"[LiteKeywordSearch] CONFIG path=\"%ls\" status=NOT_FOUND fsError=%d",
+                configPath.wstring().c_str(), ec.value());
             return false;
         }
 
@@ -1096,6 +1112,8 @@ namespace
         if (!ReadConfigTextFileWide_(
             configPath,
             text)) {
+            DebugLog(L"[LiteKeywordSearch] CONFIG path=\"%ls\" status=DECODE_FAILED",
+                configPath.wstring().c_str());
             return false;
         }
 
@@ -1106,6 +1124,10 @@ namespace
 
         bool inTargetSection = false;
         bool foundSection = false;
+        std::size_t keyedRows = 0;
+        std::size_t enabledRows = 0;
+        std::size_t disabledRows = 0;
+        std::size_t invalidRows = 0;
 
         std::wistringstream iss(text);
         std::wstring line;
@@ -1151,6 +1173,7 @@ namespace
                 continue;
             }
 
+            ++keyedRows;
             const std::wstring valueText =
                 TrimConfigText_(
                     std::wstring_view(trimmed).substr(eq + 1));
@@ -1159,6 +1182,7 @@ namespace
                 SplitConfigCsvLine_(valueText);
 
             if (fields.size() < 2) {
+                ++invalidRows;
                 continue;
             }
 
@@ -1167,10 +1191,12 @@ namespace
             if (!TryParseConfigInt_(
                 fields[0],
                 enabled)) {
+                ++invalidRows;
                 continue;
             }
 
             if (enabled == 0) {
+                ++disabledRows;
                 continue;
             }
 
@@ -1178,10 +1204,18 @@ namespace
                 TrimConfigText_(fields[1]);
 
             if (!serviceName.empty()) {
+                ++enabledRows;
                 out.insert(serviceName);
+            }
+            else {
+                ++invalidRows;
             }
         }
 
+        DebugLog(L"[LiteKeywordSearch] PARSE path=\"%ls\" space=%d sectionFound=%u keyed=%zu enabled=%zu disabled=%zu invalid=%zu unique=%zu first=\"%ls\"",
+            configPath.wstring().c_str(), space, foundSection ? 1U : 0U,
+            keyedRows, enabledRows, disabledRows, invalidRows, out.size(),
+            out.empty() ? L"(none)" : out.begin()->c_str());
         return foundSection;
     }
 
@@ -1193,21 +1227,42 @@ namespace
         const std::vector<std::filesystem::path> candidates =
             BuildConfigIniCandidates_(ctx);
 
-        for (const auto& path : candidates) {
-            std::set<std::wstring> loaded;
+#ifdef _WIN32
+        DebugLog(L"[LiteKeywordSearch] BEGIN bits=%u space=%d ACP=%u rootConfig=\"%ls\" candidates=%zu",
+            static_cast<unsigned int>(sizeof(void*) * 8U), ctx.space,
+            static_cast<unsigned int>(::GetACP()),
+            ConfigManager::GetInstance().GetIniPath().c_str(),
+            candidates.size());
+#endif
 
-            if (!TryLoadEnabledServiceNamesFromConfig_(
-                path,
-                ctx.space,
-                loaded)) {
+        for (std::size_t index = 0; index < candidates.size(); ++index) {
+            const auto& path = candidates[index];
+            std::error_code ec;
+            const std::filesystem::path absolutePath =
+                std::filesystem::absolute(path, ec);
+
+            DebugLog(L"[LiteKeywordSearch] CANDIDATE index=%zu path=\"%ls\"",
+                index, (ec ? path : absolutePath).wstring().c_str());
+
+            std::set<std::wstring> loaded;
+            const bool sectionFound = TryLoadEnabledServiceNamesFromConfig_(
+                path, ctx.space, loaded);
+
+            DebugLog(L"[LiteKeywordSearch] CANDIDATE_RESULT index=%zu sectionFound=%u unique=%zu",
+                index, sectionFound ? 1U : 0U, loaded.size());
+
+            if (!sectionFound) {
                 continue;
             }
 
             if (!loaded.empty()) {
+                DebugLog(L"[LiteKeywordSearch] SELECT source=config index=%zu unique=%zu",
+                    index, loaded.size());
                 return loaded;
             }
         }
 
+        DebugLog(L"[LiteKeywordSearch] SELECT source=EPG_FALLBACK reason=NO_NONEMPTY_CONFIG_SERVICES");
         return services;
     }
 
@@ -2158,6 +2213,7 @@ namespace
         std::set<std::wstring> services =
             BuildEnabledServiceNamesFromConfig_(ctx);
 
+        const std::size_t configUnique = services.size();
         for (const ProgramEntry* p : rows) {
             if (!p) {
                 continue;
@@ -2168,6 +2224,11 @@ namespace
                     PickServiceName_(*p));
             }
         }
+
+        DebugLog(L"[LiteKeywordSearch] HTML space=%d epgRows=%zu configUnique=%zu finalOptions=%zu fallback=%u first=\"%ls\"",
+            ctx.space, rows.size(), configUnique, services.size(),
+            configUnique == 0 ? 1U : 0U,
+            services.empty() ? L"(none)" : services.begin()->c_str());
 
         std::wostringstream oss;
 

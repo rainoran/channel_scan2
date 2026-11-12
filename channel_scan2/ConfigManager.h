@@ -642,7 +642,7 @@ public:
     // パスワード本体は保持せず、Windows DPAPI で保護した文字列だけを扱う。
     struct NetworkSettings
     {
-        bool enableServer = false;
+        bool enableServer = true;
         std::wstring bindAddress = L"127.0.0.1";
         int httpPort = 8080;
         bool allowRemoteAccess = false;

@@ -15,7 +15,7 @@
 
 // Win32 は DebugLog 系を既定で no-op にする。テスト時は 1 を指定する。
 #ifndef TSCEPG_ENABLE_X86_DEBUG_LOG
-#define TSCEPG_ENABLE_X86_DEBUG_LOG 0
+#define TSCEPG_ENABLE_X86_DEBUG_LOG 1
 #endif
 
 #if defined(_WIN32) && !defined(_WIN64) && !(TSCEPG_ENABLE_X86_DEBUG_LOG)

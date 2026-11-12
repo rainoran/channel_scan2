@@ -252,6 +252,7 @@
     <ClInclude Include="EpgHtmlPortal_SearchData.hpp" />
     <ClInclude Include="EpgHtmlPortal_SwitchScript.hpp" />
     <ClInclude Include="EpgHtmlPortal_Template.hpp" />
+    <ClInclude Include="EpgHtmlSlim.hpp" />
     <ClInclude Include="EpgHtmlWriter.hpp" />
     <ClInclude Include="EpgIdSortUnit.hpp" />
     <ClInclude Include="EpgManualTab.hpp" />
@@ -453,6 +454,7 @@
     <ClCompile Include="EpgHtmlPortal_SearchData.cpp" />
     <ClCompile Include="EpgHtmlPortal_SwitchScript.cpp" />
     <ClCompile Include="EpgHtmlPortal_Template.cpp" />
+    <ClCompile Include="EpgHtmlSlim.cpp" />
     <ClCompile Include="EpgHtmlWriter.cpp" />
     <ClCompile Include="EpgManualTab.cpp" />
     <ClCompile Include="EpgPortalReservationApiServer.cpp" />
