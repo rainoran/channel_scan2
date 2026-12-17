@@ -1,5 +1,4 @@
 ﻿#pragma once
-#pragma once
 #ifndef EPG_HTML_SLIM_HPP
 #define EPG_HTML_SLIM_HPP
 
@@ -22,12 +21,12 @@ namespace EpgHtmlSlim
 
     struct Context
     {
-        // epg_out を指定する。Slim は必ず epg_out/slim 以下へ生成する。
+        // epg_out を指定する。index.html は直下、補助ファイルは slim/ に生成する。
         std::filesystem::path outputDir;
         std::wstring title = L"EPG Slim";
         int space = 0;
         int futureDays = 8;
-        int pastKeepDays = 30;
+        int pastKeepDays = 30; // 互換設定。通常番組表に過去分は読み込まない。
         const SharedData* sharedData = nullptr;
 
         // 入力データを独立コピーした後に一度だけ呼ぶ（任意）。
@@ -43,8 +42,8 @@ namespace EpgHtmlSlim
         std::wstring errorMessage;
     };
 
-    // 既存の epg_out/index.html と Lite 出力を上書きしない。
-    // 入口: epg_out/slim/index.html
+    // Slim 選択時には epg_out/index.html を生成する（既存トップページを置換）。
+    // 補助ファイルは epg_out/slim/ に保存し、Lite の日別データは変更しない。
     bool Generate(const Context& ctx, Result* outResult = nullptr);
 }
 

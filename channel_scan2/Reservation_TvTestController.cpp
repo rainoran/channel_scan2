@@ -18,12 +18,12 @@ namespace
     {
         auto isWs = [](wchar_t c) noexcept {
             return c == L' ' || c == L'\t' || c == L'\r' || c == L'\n';
-        };
+            };
         while (!s.empty() && isWs(s.front())) s.erase(s.begin());
         while (!s.empty() && isWs(s.back())) s.pop_back();
         std::transform(s.begin(), s.end(), s.begin(), [](wchar_t ch) {
             return static_cast<wchar_t>(std::towlower(ch));
-        });
+            });
         return s;
     }
 
@@ -135,6 +135,15 @@ namespace
 void Reservation_TvTestController::Configure(const Reservation_ExecutionSettings& settings)
 {
     settings_ = settings;
+
+    // 診断のみ。TVTestの設定・起動条件には影響させない。
+    DebugLogFormat(
+        L"[TVTest][VIEW-CONFIG] tuner=%d recordMode=%d recordShowVideo=%d setSilent=%d setPreview=%d",
+        tunerIndex_,
+        recordLaunchMode_ ? 1 : 0,
+        settings_.tvTestRecordShowVideo ? 1 : 0,
+        settings_.useSetSilent ? 1 : 0,
+        settings_.useSetPreview ? 1 : 0);
 }
 
 void Reservation_TvTestController::SetRecordLaunchMode(bool recordLaunchMode) noexcept
@@ -170,6 +179,16 @@ bool Reservation_TvTestController::ConfigureForTuner(ConfigManager& cfg, int tun
             tunerIndex);
     }
 
+    // この段階はTVTestIntegrationに渡す設定。実際のCreateProcessWの引数は
+    // TVTestIntegration::LaunchTVTest()側で別途確認する必要がある。
+    DebugLogFormat(
+        L"[TVTest][LAUNCH-CONFIG] tuner=%d enabled=%d recordMode=%d recordShowVideo=%d extraArgs=%ls",
+        tunerIndex_,
+        tvs.enabled ? 1 : 0,
+        recordLaunchMode_ ? 1 : 0,
+        settings_.tvTestRecordShowVideo ? 1 : 0,
+        tvs.extraLaunchArgs.empty() ? L"(none)" : tvs.extraLaunchArgs.c_str());
+
     tvtest_.Configure(tvs);
     return tvs.enabled;
 }
@@ -199,17 +218,32 @@ Reservation_TvTestController::Result Reservation_TvTestController::Ok_(std::wstr
 Reservation_TvTestController::Result Reservation_TvTestController::EnsureReady()
 {
     if (!tvtest_.IsEnabled()) {
+        DebugLogFormat(L"[TVTest][READY] tuner=%d outcome=DISABLED", tunerIndex_);
         return Fail_(L"TVTest bridge is disabled for this tuner");
     }
 
     std::wstring response;
     if (tvtest_.Ping(&response)) {
+        DebugLogFormat(
+            L"[TVTest][READY] tuner=%d route=REUSE_EXISTING recordMode=%d recordShowVideo=%d (launch args not applied)",
+            tunerIndex_,
+            recordLaunchMode_ ? 1 : 0,
+            settings_.tvTestRecordShowVideo ? 1 : 0);
         return Ok_(response.empty() ? L"PING OK" : response);
     }
 
+    DebugLogFormat(
+        L"[TVTest][READY] tuner=%d route=NEW_LAUNCH recordMode=%d recordShowVideo=%d",
+        tunerIndex_,
+        recordLaunchMode_ ? 1 : 0,
+        settings_.tvTestRecordShowVideo ? 1 : 0);
+
     if (!tvtest_.LaunchTVTest()) {
+        DebugLogFormat(L"[TVTest][LAUNCH] tuner=%d result=FAILED", tunerIndex_);
         return Fail_(L"TVTest launch failed");
     }
+
+    DebugLogFormat(L"[TVTest][LAUNCH] tuner=%d result=SUCCEEDED", tunerIndex_);
 
     if (settings_.tvTestLaunchWaitMs > 0) {
         ::Sleep(static_cast<DWORD>(settings_.tvTestLaunchWaitMs));
@@ -217,14 +251,24 @@ Reservation_TvTestController::Result Reservation_TvTestController::EnsureReady()
 
     response.clear();
     if (!tvtest_.Ping(&response)) {
+        DebugLogFormat(L"[TVTest][READY] tuner=%d afterLaunchPing=FAILED", tunerIndex_);
         return Fail_(L"TVTest pipe ping failed after launch");
     }
 
+    DebugLogFormat(L"[TVTest][READY] tuner=%d afterLaunchPing=SUCCEEDED", tunerIndex_);
     return Ok_(response.empty() ? L"PING OK after launch" : response);
 }
 
 Reservation_TvTestController::Result Reservation_TvTestController::ApplyViewOptions()
 {
+    DebugLogFormat(
+        L"[TVTest][VIEW-APPLY] tuner=%d recordMode=%d recordShowVideo=%d setSilent=%d setPreview=%d",
+        tunerIndex_,
+        recordLaunchMode_ ? 1 : 0,
+        settings_.tvTestRecordShowVideo ? 1 : 0,
+        settings_.useSetSilent ? 1 : 0,
+        settings_.useSetPreview ? 1 : 0);
+
     if (recordLaunchMode_ && !settings_.tvTestRecordShowVideo) {
         DebugLogFormat(
             L"[ReservationTvTestController] skip view options because /nodshow record mode tuner=%d",

@@ -3,6 +3,7 @@
 #endif
 
 #include "TimeShift_ViewIndex.hpp"
+#include "TscepgTsOutputFilterPort.hpp"
 
 #include <Windows.h>
 
@@ -65,7 +66,7 @@ namespace
         const std::filesystem::path& outputPath)
     {
         if (!program.joinSegments.empty()) {
-            const auto segPath = program.joinSegments.front().filePath;
+            const auto& segPath = program.joinSegments.front().filePath;
 
             // timeshift/space0_ch26/seg_xxx.ts
             //   parent_path()        -> space0_ch26
@@ -97,6 +98,23 @@ namespace
         name += std::to_wstring(static_cast<unsigned long long>(GetTickCount64()));
 
         return cacheRoot / name;
+    }
+
+    struct StreamPluginSink_ {
+        std::ofstream* output = nullptr;
+    };
+
+    std::int32_t __cdecl EmitStreamPlugin_(
+        void* user, const std::uint8_t* data, std::size_t bytes) noexcept
+    {
+        auto* sink = static_cast<StreamPluginSink_*>(user);
+        if (!sink || !sink->output || !data || !bytes) return 0;
+        try {
+            sink->output->write(reinterpret_cast<const char*>(data),
+                static_cast<std::streamsize>(bytes));
+            return sink->output->good() ? 1 : 0;
+        }
+        catch (...) { return 0; }
     }
 
     bool LinkOrCopyFileToCache_(
@@ -1351,6 +1369,15 @@ bool TimeShift_ViewIndex::ExportJoinedTs(
             return false;
         }
 
+        TscepgTsOutputFilterPort outputPort;
+        if (!outputPort.Open(options.enableTsOutputPlugin, reason)) {
+            ofs.close();
+            RemoveFileNoThrow_(tmpOutput);
+            if (options.deleteCacheOnFailure) RemoveFolderNoThrow_(workFolder);
+            return false;
+        }
+        StreamPluginSink_ sink{ &ofs };
+
         constexpr std::size_t kBufSize = 4u * 1024u * 1024u;
         std::vector<char> buffer(kBufSize);
 
@@ -1381,10 +1408,17 @@ bool TimeShift_ViewIndex::ExportJoinedTs(
                 const std::streamsize got = ifs.gcount();
 
                 if (got > 0) {
-                    ofs.write(buffer.data(), got);
+                    const bool blockOk = outputPort.Active()
+                        ? outputPort.Process(
+                            reinterpret_cast<const std::uint8_t*>(buffer.data()),
+                            static_cast<std::size_t>(got),
+                            &EmitStreamPlugin_, &sink, reason)
+                        : (ofs.write(buffer.data(), got), ofs.good());
 
-                    if (!ofs.good()) {
-                        reason = L"出力一時ファイルへの書き込みに失敗しました。";
+                    if (!blockOk) {
+                        if (reason.empty()) {
+                            reason = L"出力一時ファイルへの書き込みに失敗しました。";
+                        }
 
                         ifs.close();
                         ofs.close();
@@ -1421,6 +1455,15 @@ bool TimeShift_ViewIndex::ExportJoinedTs(
             ifs.close();
         }
 
+        if (outputPort.Active() &&
+            !outputPort.Finish(&EmitStreamPlugin_, &sink, reason)) {
+            ofs.close();
+            outputPort.Reset();
+            RemoveFileNoThrow_(tmpOutput);
+            if (options.deleteCacheOnFailure) RemoveFolderNoThrow_(workFolder);
+            return false;
+        }
+        outputPort.Reset();
         ofs.flush();
 
         const bool writeOk = ofs.good();

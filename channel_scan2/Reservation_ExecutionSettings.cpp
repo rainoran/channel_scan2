@@ -28,14 +28,14 @@ namespace
     {
         auto isWs = [](wchar_t c) noexcept {
             return c == L' ' || c == L'\t' || c == L'\r' || c == L'\n';
-        };
+            };
 
         while (!s.empty() && isWs(s.front())) s.erase(s.begin());
         while (!s.empty() && isWs(s.back())) s.pop_back();
 
         std::transform(s.begin(), s.end(), s.begin(), [](wchar_t ch) {
             return static_cast<wchar_t>(std::towlower(ch));
-        });
+            });
         return s;
     }
 
@@ -255,6 +255,14 @@ Reservation_ExecutionSettings Reservation_Config::Load(ConfigManager& cfg)
     s.tvTestCommandTimeoutMs = 5000;
     s.tvTestLaunchWaitMs = 3000;
     s.tvTestChannelCommandMode = L"set_channel_by_ids";
+
+    // 診断のみ。取得元の設定値と実行時の固定プレビュー設定を記録する。
+    DebugLogFormat(
+        L"[Reservation_Config][VIEW-LOAD] ini=%ls recordShowVideo=%d setPreview=%d setSilent=%d",
+        cfg.GetIniPath().c_str(),
+        s.tvTestRecordShowVideo ? 1 : 0,
+        s.useSetPreview ? 1 : 0,
+        s.useSetSilent ? 1 : 0);
 
     return s;
 }

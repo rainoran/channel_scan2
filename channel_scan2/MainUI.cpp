@@ -1855,13 +1855,52 @@ void MainUI::OnCreate()
             IBonDriver2* /*bon*/,
             const TimeKeeper::TaskRequest& req)
             {
-                TunerPortManager::Lease lease{};
-                if (!AcquireReservationTuner_(tunerIndex, req, lease)) {
-                    DebugLogFormat(
-                        L"[MainUI][ReservationTuner][PREPARE] acquire failed tuner=%d inst=%u",
-                        tunerIndex,
-                        static_cast<unsigned>(req.instance));
+                std::lock_guard<std::mutex> executionLock(reservationExecutionMutex_);
+                if (!reservationExecutionManager_.CanStartReservation(req)) {
                     return;
+                }
+
+                TunerPortManager::Lease lease{};
+                if (!GetReservationTunerLease_(req.instance, lease)) {
+                    const int requested = req.preferredTunerIndex;
+                    std::uint32_t previous = 0;
+
+                    // 管理表の検索だけをロックする。停止/join中は保持しない。
+                    if (requested >= 0) {
+                        std::lock_guard<std::mutex> leaseLock(reservationLeaseMutex_);
+                        for (const auto& item : reservationTunerLeases_) {
+                            if (item.first != req.instance && item.second.IsValid() &&
+                                item.second.tunerIndex == requested) {
+                                previous = item.first;
+                                break;
+                            }
+                        }
+                    }
+
+                    // 同一予約指定チューナー・連続日時の場合のみ、準備時に先行停止。
+                    const bool handoff = previous != 0 &&
+                        reservationExecutionManager_.TryStopForConsecutivePrepare(
+                            requested, previous, req);
+                    if (handoff) {
+                        ReleaseReservationTuner_(previous);
+                    }
+
+                    const int acquireIndex = handoff ? requested : tunerIndex;
+                    if (!AcquireReservationTuner_(acquireIndex, req, lease, !handoff)) {
+                        DebugLogFormat(
+                            L"[MainUI][ReservationTuner][PREPARE] acquire failed tuner=%d inst=%u handoff=%d",
+                            acquireIndex, static_cast<unsigned>(req.instance), handoff ? 1 : 0);
+                        if (::IsWindow(hWnd)) {
+                            ::PostMessageW(hWnd, WM_APP_SLEEP_ACTIVITY_CHANGED, 0, 0);
+                        }
+                        return;
+                    }
+                    if (handoff) {
+                        DebugLogFormat(
+                            L"[MainUI][ReservationTuner][HANDOFF-ACQUIRED] tuner=%d old=%u next=%u",
+                            lease.tunerIndex, static_cast<unsigned>(previous),
+                            static_cast<unsigned>(req.instance));
+                    }
                 }
 
                 wchar_t buf[256]{};
@@ -1878,6 +1917,15 @@ void MainUI::OnCreate()
                     lease.tunerIndex,
                     lease.bon,
                     req);
+
+                // 開始失敗が確定し、workerと所有権が残っていない場合のみ返却。
+                // 予約は残すため、準備失敗後も本来の開始時刻に再試行できる。
+                if (reservationExecutionManager_.ShouldReleaseFailedInternalRecordLease(req.instance)) {
+                    ReleaseReservationTuner_(req.instance);
+                    DebugLogFormat(
+                        L"[MainUI][ReservationTuner][START-FAIL-RELEASE] kind=%u inst=%u",
+                        static_cast<unsigned>(req.kind), static_cast<unsigned>(req.instance));
+                }
                 // worker側からUI状態を直接触らず、通知だけ送る。
                 if (::IsWindow(hWnd)) {
                     ::PostMessageW(hWnd, WM_APP_SLEEP_ACTIVITY_CHANGED, 0, 0);
@@ -1889,6 +1937,11 @@ void MainUI::OnCreate()
             IBonDriver2* /*bon*/,
             const TimeKeeper::TaskRequest& req)
             {
+                std::lock_guard<std::mutex> executionLock(reservationExecutionMutex_);
+                if (!reservationExecutionManager_.CanStartReservation(req)) {
+                    return;
+                }
+
                 TunerPortManager::Lease lease{};
                 if (!GetReservationTunerLease_(req.instance, lease) &&
                     !AcquireReservationTuner_(tunerIndex, req, lease)) {
@@ -1913,22 +1966,32 @@ void MainUI::OnCreate()
                     lease.tunerIndex,
                     lease.bon,
                     req);
+
+                // 開始失敗が確定し、workerと所有権が残っていない場合のみ返却。
+                // 予約は残すため、準備失敗後も本来の開始時刻に再試行できる。
+                if (reservationExecutionManager_.ShouldReleaseFailedInternalRecordLease(req.instance)) {
+                    ReleaseReservationTuner_(req.instance);
+                    DebugLogFormat(
+                        L"[MainUI][ReservationTuner][START-FAIL-RELEASE] kind=%u inst=%u",
+                        static_cast<unsigned>(req.kind), static_cast<unsigned>(req.instance));
+                }
                 if (::IsWindow(hWnd)) {
                     ::PostMessageW(hWnd, WM_APP_SLEEP_ACTIVITY_CHANGED, 0, 0);
                 }
             };
 
         cb.OnRecStop = [this](
-            int tunerIndex,
+            int /*tunerIndex*/,
             IBonDriver2* /*bon*/,
             const TimeKeeper::TaskRequest& req)
             {
+                std::lock_guard<std::mutex> executionLock(reservationExecutionMutex_);
                 TunerPortManager::Lease lease{};
                 const bool hasLease =
                     GetReservationTunerLease_(req.instance, lease);
 
                 const int actualTunerIndex =
-                    hasLease ? lease.tunerIndex : tunerIndex;
+                    hasLease ? lease.tunerIndex : -1;
                 IBonDriver2* actualBon =
                     hasLease ? lease.bon : nullptr;
 
@@ -1947,9 +2010,16 @@ void MainUI::OnCreate()
                     actualBon,
                     req);
 
-                // OnRecStop内でRawTsRecorderのworker joinとEIT flushが
-                // 完了した後にBonDriverを返却する。
-                ReleaseReservationTuner_(req.instance);
+                // 停止結果がエラーでも、worker/所有権の解放が確認できれば返却する。
+                // 停止が未完了ならBonDriverを強制解放しない。
+                if (reservationExecutionManager_.CanReleaseReservationTunerLease(req.instance)) {
+                    ReleaseReservationTuner_(req.instance);
+                }
+                else {
+                    DebugLogFormat(
+                        L"[MainUI][ReservationTuner][STOP-SAFETY] lease retained inst=%u tuner=%d",
+                        static_cast<unsigned>(req.instance), actualTunerIndex);
+                }
                 if (::IsWindow(hWnd)) {
                     ::PostMessageW(hWnd, WM_APP_SLEEP_ACTIVITY_CHANGED, 0, 0);
                 }
@@ -3223,7 +3293,8 @@ void MainUI::ResetReservationTuners_() noexcept
 bool MainUI::AcquireReservationTuner_(
     int requestedTunerIndex,
     const TimeKeeper::TaskRequest& req,
-    TunerPortManager::Lease& outLease) noexcept
+    TunerPortManager::Lease& outLease,
+    bool allowFallback) noexcept
 {
     outLease.Reset();
 
@@ -3241,7 +3312,7 @@ bool MainUI::AcquireReservationTuner_(
         TunerPortManager::Purpose::ReservationRecord;
     acquire.preferredTunerIndex = requestedTunerIndex;
     acquire.ownerInstance = req.instance;
-    acquire.allowFallback = true;
+    acquire.allowFallback = allowFallback;
 
     TunerPortManager::Lease newLease{};
     if (!tunerPortManager_.Acquire(acquire, newLease)) {

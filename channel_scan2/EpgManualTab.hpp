@@ -21,7 +21,7 @@ public:
         std::function<void(std::wstring_view)>&& log);
 
     void Show(bool show);
-    void Move(const RECT& rc);
+    void Move(const RECT& rc) const;
 
     void NotifyActivated();
     void NotifyReservationDataChanged();
@@ -38,15 +38,15 @@ private:
     void OnCreate();
     void OnApplyDailyFullTime();
     void RefreshTaskListView_();
-    void RebuildTaskListColumns_();
-    void LayoutControls_(int clientWidth, int clientHeight);
-    void ApplyBusyStateToControls_();
+    void RebuildTaskListColumns_() const;
+    void LayoutControls_(int clientWidth, int clientHeight) const;
+    void ApplyBusyStateToControls_() const;
 
     int GetHour_() const;
     int GetMinute_() const;
-    void SetHourMinute_(int hhmm);
+    void SetHourMinute_(int hhmm) const;
 
-    void ReloadHtmlRenderRouteSelection_();
+    void ReloadHtmlRenderRouteSelection_() const;
     void SaveHtmlRenderRouteSelection_();
     ConfigManager::EpgHtmlRenderRoute GetSelectedHtmlRenderRoute_() const noexcept;
 

@@ -519,7 +519,8 @@ public:
         ProgramPageWriter = 1,
         Plugin = 2,
         Auto = 3,
-        Lite = 4
+        Lite = 4,
+        Slim = 5
     };
 
     // ---- Reservation ----
@@ -643,10 +644,10 @@ public:
     struct NetworkSettings
     {
         bool enableServer = true;
-        std::wstring bindAddress = L"127.0.0.1";
+        std::wstring bindAddress = L"0.0.0.0";
         int httpPort = 8080;
-        bool allowRemoteAccess = false;
-        bool autoStartServer = false;
+        bool allowRemoteAccess = true;
+        bool autoStartServer = true;
 
         bool enableHttps = false;
         int httpsPort = 8443;
@@ -662,7 +663,7 @@ public:
         bool enableCors = false;
         bool openBrowserOnStart = true;
         std::wstring tlsMode = L"http";
-        std::wstring listenScope = L"local";
+        std::wstring listenScope = L"lan";
     };
 
     NetworkSettings LoadNetworkSettings() const;

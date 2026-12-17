@@ -1,4 +1,5 @@
 ﻿// MPMCRingBuffer.hpp
+#pragma once
 #ifndef MPMC_RING_BUFFER_HPP
 #define MPMC_RING_BUFFER_HPP
 
@@ -6,7 +7,10 @@
 #include <atomic>
 #include <vector>
 #include <cstddef>
+#include <cstdint>
+#include <limits>
 #include <stdexcept>
+#include "MemoryBudgetManager.hpp"
 #include <chrono>
 #include "DebugManager.h"
 
@@ -15,15 +19,122 @@
 #define MPMC_SAFE_LOCKS 1
 #endif
 
+// 管理対象の確保/解放イベントのみ出力。Push/Popは記録しない。
+#ifndef TSCEPG_MEMORY_BUDGET_EVENT_LOG
+#define TSCEPG_MEMORY_BUDGET_EVENT_LOG 1
+#endif
+
 template<typename T>
 class MPMCRingBuffer {
 public:
-    explicit MPMCRingBuffer(size_t capacity)
-        : buffer(capacity), capacity(capacity), head(0), tail(0)
+    // 旧コンストラクターは既存呼び出し互換のため予算管理なし。
+    // 既存動作への影響を避け、利用箇所ごとに2引数版へ切り替える。
+    explicit MPMCRingBuffer(std::size_t requestedCapacity)
+        : capacity(requestedCapacity), head(0), tail(0)
     {
-        if ((capacity & (capacity - 1)) != 0) {
-            throw std::invalid_argument("Capacity must be a power of 2");
+        ValidateCapacity_();
+        buffer.resize(capacity);
+    }
+
+    // TS受信開始前の予算予約。確保済みリングは稼働中に縮小・解放しない。
+    // tunerId は物理チューナー識別子。space/ch番号ではない。
+    MPMCRingBuffer(
+        std::size_t requestedCapacity,
+        std::uint32_t tunerId,
+        TSCEPG::MemoryBudget::Priority priority =
+        TSCEPG::MemoryBudget::Priority::ProtectedStream)
+        : capacity(requestedCapacity), tunerId_(tunerId), head(0), tail(0)
+    {
+        ValidateCapacity_();
+
+        std::size_t requestedBytes = 0;
+        if (!TSCEPG::MemoryBudget::TryCalculateBytes(
+            capacity, sizeof(T), requestedBytes) || requestedBytes == 0) {
+            throw std::length_error("MPMC ring allocation size overflow");
         }
+
+        TSCEPG::MemoryBudget::Denied reason =
+            TSCEPG::MemoryBudget::Denied::None;
+        if (!TSCEPG::MemoryBudget::TryReserveForTuner(
+            TSCEPG::MemoryBudget::Group::TsRing, tunerId_,
+            static_cast<std::uint64_t>(requestedBytes), budget_,
+            priority, &reason)) {
+            // 予算判定が働いて拒否した場合だけ1回記録。
+#if TSCEPG_MEMORY_BUDGET_EVENT_LOG
+            try {
+                DebugLogFormat(
+                    L"[MEM-BUDGET][RING][DENIED] tuner=%u capacity=%zu bytes=%llu reason=%ls",
+                    static_cast<unsigned>(tunerId_), capacity,
+                    static_cast<unsigned long long>(requestedBytes),
+                    TSCEPG::MemoryBudget::DeniedText(reason));
+            }
+            catch (...) {}
+#endif
+            throw std::bad_alloc();
+        }
+
+        // 例外時はメンバー逆順破棄: bufferを先に破棄→budget_がReset。
+        buffer.resize(capacity);
+        if (!budget_.Confirm()) {
+            throw std::bad_alloc();
+        }
+#if TSCEPG_MEMORY_BUDGET_EVENT_LOG
+        try {
+            DebugLogFormat(
+                L"[MEM-BUDGET][RING][RESERVED] tuner=%u capacity=%zu bytes=%llu",
+                static_cast<unsigned>(tunerId_), capacity,
+                static_cast<unsigned long long>(requestedBytes));
+        }
+        catch (...) {}
+#endif
+    }
+
+    ~MPMCRingBuffer() noexcept
+    {
+        if (!budget_.IsHeld()) return; // 旧1引数版はログも予約操作もしない。
+
+        // 前提: producer/consumer停止・join完了後だけオブジェクトを破棄。
+        // vectorを実際に破棄してから予約を返却し、完了イベントを出す。
+        const std::uint64_t bytes = BudgetedBytes();
+        {
+            std::vector<T> released;
+            buffer.swap(released);
+        } // releasedが保持していた要素を破棄・実メモリ解放
+        budget_.Reset();
+#if TSCEPG_MEMORY_BUDGET_EVENT_LOG
+        try {
+            DebugLogFormat(
+                L"[MEM-BUDGET][RING][RELEASED] tuner=%u capacity=%zu bytes=%llu",
+                static_cast<unsigned>(tunerId_), capacity,
+                static_cast<unsigned long long>(bytes));
+        }
+        catch (...) {}
+#endif
+    }
+
+    MPMCRingBuffer(const MPMCRingBuffer&) = delete;
+    MPMCRingBuffer& operator=(const MPMCRingBuffer&) = delete;
+    MPMCRingBuffer(MPMCRingBuffer&&) = delete;
+    MPMCRingBuffer& operator=(MPMCRingBuffer&&) = delete;
+
+    [[nodiscard]] bool IsBudgetManaged() const noexcept {
+        return budget_.IsHeld();
+    }
+
+    // 管理対象: 要素格納領域の要求サイズ。vectorの実容量やT内の間接確保は別途監視。
+    [[nodiscard]] std::uint64_t BudgetedBytes() const noexcept {
+        return budget_.IsHeld()
+            ? static_cast<std::uint64_t>(capacity) * sizeof(T) : 0ULL;
+    }
+
+    // 管理ループ等の低頻度箇所で呼ぶ。188Bごとのパケット経路では呼ばない。
+    void ReportQueueUsage(std::uint32_t oldestWaitMs = 0) const noexcept {
+        if (!budget_.IsHeld() ||
+            tunerId_ >= TSCEPG::MemoryBudget::MaxTuners) return;
+        TSCEPG::MemoryBudget::ReportQueueSample(
+            tunerId_, static_cast<std::uint64_t>(Size()) * sizeof(T),
+            static_cast<std::uint64_t>(capacity - 1) * sizeof(T),
+            oldestWaitMs);
     }
 
     // 満杯なら false。落ちない・壊れないことを最優先
@@ -87,6 +198,10 @@ public:
     }
 
     bool Peek(T& item) const {
+        // Popとの同時読み書きを防ぐ。Peek時の要素寿命をpopLockで保護。
+#if MPMC_SAFE_LOCKS
+        SpinLock pop_guard(popLock);
+#endif
         const size_t currentHead = head.load(std::memory_order_acquire);
         if (currentHead == tail.load(std::memory_order_acquire))
             return false;
@@ -159,8 +274,20 @@ private:
 
     size_t Increment(size_t i) const { return (i + 1) & (capacity - 1); }
 
+    void ValidateCapacity_() const {
+        if (capacity < 2 || (capacity & (capacity - 1)) != 0) {
+            throw std::invalid_argument("MPMC capacity must be a power of 2 and >= 2");
+        }
+        if (capacity > std::vector<T>().max_size()) {
+            throw std::length_error("MPMC capacity exceeds vector max_size");
+        }
+    }
+
+    // 宣言順序が重要: bufferの破棄後にbudget_デストラクタが実行される。
+    TSCEPG::MemoryBudget::Reservation budget_{};
     std::vector<T> buffer;
     const size_t capacity;
+    std::uint32_t tunerId_ = TSCEPG::MemoryBudget::UnknownTuner;
 
     // head/tail は既にキャッシュライン分離済み
     alignas(64) std::atomic<size_t> head;

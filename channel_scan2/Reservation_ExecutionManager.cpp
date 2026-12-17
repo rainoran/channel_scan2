@@ -1290,6 +1290,8 @@ void Reservation_ExecutionManager::UpdateActivePrepare_(
     std::lock_guard<std::mutex> lock(mutex_);
     ActiveState& st = active_[req.instance];
     st.prepareSeen = true;
+    st.entrySnapshot = entry;
+    st.hasEntrySnapshot = true;
     st.title = SafeTitle_(entry);
     st.serviceName = SafeService_(entry);
     st.reserveMode = entry.reserve.reserveMode;
@@ -1437,12 +1439,55 @@ bool Reservation_ExecutionManager::StopInternalRecordOwnerForPreparePriority_(
     std::uint32_t requestInstance,
     const TaskListManager::TaskEntry& requestEntry)
 {
+
     const std::uint32_t owner =
         GetInternalRecordOwnerOnTuner_(tunerIndex);
 
     if (owner == 0 || owner == requestInstance) {
         return true;
     }
+
+    TaskListManager::TaskEntry ownerEntry{};
+
+    if (!FindReservationEntry_(owner, ownerEntry)) {
+        return false;
+    }
+
+    // 予約時に指定されたチューナー番号が一致。
+    const bool sameTuner =
+        tunerIndex >= 0 &&
+        ownerEntry.request.preferredTunerIndex == tunerIndex &&
+        requestEntry.request.preferredTunerIndex == tunerIndex;
+
+    // 前番組終了日時と次番組開始日時が一致。
+    const bool consecutive =
+        !ownerEntry.reserve.endDate.empty() &&
+        !ownerEntry.reserve.endTime.empty() &&
+        ownerEntry.reserve.endDate ==
+        requestEntry.reserve.startDate &&
+        ownerEntry.reserve.endTime ==
+        requestEntry.reserve.startTime;
+
+    // 連続録画以外は実行中の録画を維持する。
+    if (!sameTuner ||
+        !consecutive ||
+        !requestEntry.enabled ||
+        !IsRecord_(ownerEntry) ||
+        !IsRecord_(requestEntry)) {
+
+        DebugLogFormat(
+            L"[ReservationExecution][PREPARE-PRIORITY-SKIP] "
+            L"tuner=%d owner=%u request=%u "
+            L"sameTuner=%d consecutive=%d",
+            tunerIndex,
+            static_cast<unsigned>(owner),
+            static_cast<unsigned>(requestInstance),
+            sameTuner ? 1 : 0,
+            consecutive ? 1 : 0);
+
+        return false;
+    }
+
 
     SystemInfoLogWarn(
         L"次予約の準備時間に入ったため、同一チューナーの前録画を停止します。次番組=\"%ls\" 放送局=\"%ls\" チューナー=T%d 前instance=%u 次instance=%u",
@@ -1461,11 +1506,16 @@ bool Reservation_ExecutionManager::StopInternalRecordOwnerForPreparePriority_(
         SafeService_(requestEntry).c_str());
 
     const auto rr = rawTsRecorder_.Stop(owner);
+    if (rawTsRecorder_.IsRunning(owner)) {
+        DebugLogFormat(L"[ReservationExecution][HANDOFF-RAW-BLOCKED] owner=%u",
+            static_cast<unsigned>(owner));
+        return false;
+    }
 
     const auto eitFlush =
         recordingEitAnalyzer_.Flush(owner);
 
-    NotifyRecordingEitUpdated_(owner,eitFlush);
+    NotifyRecordingEitUpdated_(owner, eitFlush);
 
     recordingEitAnalyzer_.Reset(owner);
 
@@ -1492,8 +1542,9 @@ bool Reservation_ExecutionManager::StopInternalRecordOwnerForPreparePriority_(
         static_cast<unsigned long long>(rr.packetsWritten),
         rr.reason.c_str());
 
-    // 安全優先。Stop対象セッションが無くても所有権は解放済みにする。
-    return true;
+    // A failed file write is distinct from a live worker. The session is
+    // absent only after the worker and output handles have been stopped.
+    return !rawTsRecorder_.IsRunning(owner);
 }
 
 bool Reservation_ExecutionManager::TryBeginInternalRecordStart_(
@@ -1932,11 +1983,162 @@ bool Reservation_ExecutionManager::ShouldKeepTvTestAliveAfterStop_(
         tunerIndex);
 }
 
+bool Reservation_ExecutionManager::CanStartReservation(
+    const TimeKeeper::TaskRequest& req) const
+{
+    bool canStart = false;
+    if (req.instance != 0 &&
+        (req.kind == TaskKinds::RecPrepare || req.kind == TaskKinds::RecStart)) {
+        TaskListManager::TaskEntry entry{};
+        if (FindReservationEntry_(req.instance, entry) && entry.enabled &&
+            !entry.reserve.disabledByUser) {
+                {
+                    // ロック保持中は状態の確認だけを行う。
+                    // returnは関数末尾の1箇所に統一する。
+                    std::lock_guard<std::mutex> guard(mutex_);
+                    const auto it = active_.find(req.instance);
+                    const bool alreadyStopped = it != active_.end() &&
+                        (it->second.handoffStopped || it->second.stopSeen);
+                    canStart = !alreadyStopped &&
+                        settings_.enableExecution &&
+                        (!IsRecord_(entry) || settings_.enableRecordExecution) &&
+                        (!IsWatch_(entry) || settings_.enableWatchReservation);
+                }
+
+                if (canStart) {
+                    FILETIME endFt{}, nowFt{};
+                    // 終了時刻が確認できない予約は開始しない。
+                    const bool hasEnd = TryIsoDateTimeToFileTime_(
+                        entry.reserve.endDate, entry.reserve.endTime, endFt) ||
+                        TryEntryReserveEndFileTime_(entry, endFt);
+                    canStart = false;
+                    if (hasEnd) {
+                        ::GetSystemTimeAsFileTime(&nowFt);
+                        canStart = FileTimeToU64ReserveExec_(nowFt) <
+                            FileTimeToU64ReserveExec_(endFt);
+                    }
+                }
+        }
+    }
+    return canStart;
+}
+
+bool Reservation_ExecutionManager::CanReleaseReservationTunerLease(
+    std::uint32_t instance) const
+{
+    // RawTsRecorder keeps its map entry until join and output close complete.
+    if (rawTsRecorder_.IsRunning(instance)) return false;
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto it = active_.find(instance);
+    if (it != active_.end()) {
+        const auto& st = it->second;
+        if (st.internalRecordStarting || st.internalRecordRunning ||
+            st.tvTestRecordStarting || st.tvTestRecordRunning) return false;
+        if (st.reserveMode == L"watch" && st.stopSeen && !st.stopSucceeded) return false;
+    }
+    for (const auto& item : internalRecordOwnerByTuner_) {
+        if (item.second == instance) return false;
+    }
+    for (const auto& item : tvTestRecordOwnerByTuner_) {
+        if (item.second == instance) return false;
+    }
+    return true;
+}
+
+bool Reservation_ExecutionManager::ShouldReleaseFailedInternalRecordLease(
+    std::uint32_t instance) const
+{
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const auto it = active_.find(instance);
+        if (it == active_.end()) return false;
+        const auto& st = it->second;
+        if (!st.internalRecordStartAttempted || !st.internalRecordStartFailed ||
+            st.internalRecordStarting || st.internalRecordRunning ||
+            st.tvTestRecordStartAttempted) return false;
+    }
+    // No manager lock while querying the recorder. MainUI serializes callbacks.
+    return CanReleaseReservationTunerLease(instance);
+}
+
+bool Reservation_ExecutionManager::TryStopForConsecutivePrepare(
+    int tunerIndex, std::uint32_t previousInstance,
+    const TimeKeeper::TaskRequest& req)
+{
+    // Called only before the next Prepare acquires a port. MainUI serializes
+    // reservation callbacks, including the later RecStop of the old instance.
+    if (req.kind != TaskKinds::RecPrepare || tunerIndex < 0 ||
+        req.preferredTunerIndex != tunerIndex || previousInstance == 0 ||
+        previousInstance == req.instance || !CanStartReservation(req)) return false;
+
+    TaskListManager::TaskEntry previous{}, next{};
+    if (!FindReservationEntry_(previousInstance, previous) ||
+        !FindReservationEntry_(req.instance, next) ||
+        !IsRecord_(previous) || !IsRecord_(next) ||
+        previous.request.preferredTunerIndex != tunerIndex ||
+        next.request.preferredTunerIndex != tunerIndex) return false;
+
+    // Require actual program boundaries, not dispatch/prepare time.
+    FILETIME previousEnd{}, nextStart{}, now{};
+    if (!TryIsoDateTimeToFileTime_(previous.reserve.endDate, previous.reserve.endTime, previousEnd) ||
+        !TryIsoDateTimeToFileTime_(next.reserve.startDate, next.reserve.startTime, nextStart) ||
+        FileTimeToU64ReserveExec_(previousEnd) != FileTimeToU64ReserveExec_(nextStart)) return false;
+
+    // Respect the scheduled Prepare instant even when a stale request is queued.
+    FILETIME prepareFt{};
+    if (!LocalReserveExecYmdHHMMSSToUtcFileTime_(req.dispatchYmd,
+        req.dispatchHHMM, req.dispatchSecond, prepareFt)) return false;
+    ::GetSystemTimeAsFileTime(&now);
+    if (FileTimeToU64ReserveExec_(now) < FileTimeToU64ReserveExec_(prepareFt)) return false;
+
+    const auto internalOwner = GetInternalRecordOwnerOnTuner_(tunerIndex);
+    const auto tvOwner = GetTvTestRecordOwnerOnTuner_(tunerIndex);
+    if ((internalOwner != 0 && internalOwner != previousInstance) ||
+        (tvOwner != 0 && tvOwner != previousInstance) ||
+        (internalOwner != 0 && tvOwner != 0)) return false;
+
+    DebugLogFormat(L"[ReservationExecution][HANDOFF-BEGIN] tuner=%d old=%u next=%u",
+        tunerIndex, static_cast<unsigned>(previousInstance), static_cast<unsigned>(req.instance));
+
+    bool stopped = false;
+    if (internalOwner == previousInstance) {
+        stopped = StopInternalRecordOwnerForPreparePriority_(tunerIndex, req.instance, next);
+    }
+    else if (tvOwner == previousInstance) {
+        stopped = StopTvTestRecordOwnerForPreparePriority_(tunerIndex, req.instance, next);
+    }
+    else {
+        // An EIT monitor may already have stopped the previous recording.
+        // Never stop a TVTest instance merely because a reservation exists.
+        stopped = CanReleaseReservationTunerLease(previousInstance);
+        if (stopped) eitMonitor_.StopRecordMonitor(previousInstance);
+    }
+    if (!stopped || !CanReleaseReservationTunerLease(previousInstance)) {
+        DebugLogFormat(L"[ReservationExecution][HANDOFF-BLOCKED] tuner=%d old=%u next=%u",
+            tunerIndex, static_cast<unsigned>(previousInstance), static_cast<unsigned>(req.instance));
+        return false;
+    }
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        auto& st = active_[previousInstance];
+        st.handoffStopped = true;
+        st.entrySnapshot = previous;
+        st.hasEntrySnapshot = true;
+    }
+    // Keep the previous reservation visible until its scheduled RecStop.
+    // RecStop will remove the group without touching the new recording.
+    DebugLogFormat(L"[ReservationExecution][HANDOFF-STOPPED] tuner=%d old=%u next=%u",
+        tunerIndex, static_cast<unsigned>(previousInstance), static_cast<unsigned>(req.instance));
+    return true;
+}
+
 void Reservation_ExecutionManager::OnRecPrepare(
     int tunerIndex,
     IBonDriver2* bon,
     const TimeKeeper::TaskRequest& req)
 {
+    if (!CanStartReservation(req)) return;
+
     DebugLogFormat(
         L"[ReservationExecution][PREPARE] enter tuner=%d kind=%u inst=%u",
         tunerIndex,
@@ -2233,13 +2435,6 @@ bool Reservation_ExecutionManager::StartRecordReservation_(
             return true;
         }
 
-        if (!StopTvTestRecordOwnerForPreparePriority_(
-            tunerIndex,
-            req.instance,
-            entry)) {
-            return false;
-        }
-
         const std::filesystem::path recordPath =
             MakeUniqueRecordPath_(entry);
 
@@ -2527,6 +2722,8 @@ void Reservation_ExecutionManager::OnRecStart(
     IBonDriver2* bon,
     const TimeKeeper::TaskRequest& req)
 {
+    if (!CanStartReservation(req)) return;
+
     Reservation_ExecutionSettings settings{};
     {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -2545,6 +2742,15 @@ void Reservation_ExecutionManager::OnRecStart(
         return;
     }
 
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        auto& st = active_[req.instance];
+        st.entrySnapshot = entry;
+        st.hasEntrySnapshot = true;
+        st.title = SafeTitle_(entry);
+        st.serviceName = SafeService_(entry);
+        st.reserveMode = entry.reserve.reserveMode;
+    }
     WriteSystemStartLog_(entry, tunerIndex, settings);
 
     bool succeeded = false;
@@ -2711,7 +2917,17 @@ bool Reservation_ExecutionManager::StopRecordReservation_(
     const std::wstring recordPath =
         GetActiveRecordFilePath_(req.instance);
 
-    if (settings.enableTvTestWatch) {
+    bool useTvTestBackend = settings.enableTvTestWatch;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const auto it = active_.find(req.instance);
+        if (it != active_.end()) {
+            const auto& st = it->second;
+            if (st.internalRecordStartAttempted) useTvTestBackend = false;
+            if (st.tvTestRecordStartAttempted) useTvTestBackend = true;
+        }
+    }
+    if (useTvTestBackend) {
         const bool stopped =
             StopTvTestRecordReservation_(
                 entry,
@@ -2825,29 +3041,68 @@ void Reservation_ExecutionManager::OnRecStop(
         static_cast<unsigned>(req.instance));
 
     Reservation_ExecutionSettings settings{};
+    ActiveState state{};
+    bool hasState = false;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         settings = settings_;
-    }
-
-    if (!settings.enableExecution) {
-        DebugLogFormat(
-            L"[ReservationExecution][STOP] skipped: execution disabled inst=%u",
-            static_cast<unsigned>(req.instance));
-        return;
+        const auto it = active_.find(req.instance);
+        if (it != active_.end()) {
+            state = it->second;
+            hasState = true;
+        }
     }
 
     TaskListManager::TaskEntry entry{};
-    if (!FindReservationEntry_(req.instance, entry)) {
-        SystemInfoLogWarn(
-            L"予約終了対象が見つかりません。instance=%u",
+    const bool hasEntry = FindReservationEntry_(req.instance, entry);
+    if (!hasEntry && hasState && state.hasEntrySnapshot) {
+        entry = state.entrySnapshot;
+        DebugLogFormat(L"[ReservationExecution][STOP-CACHED] inst=%u",
             static_cast<unsigned>(req.instance));
+    }
 
+    // 開始失敗でワーカーが存在しない場合、録画成功として扱わない。
+    // 停止の安全性と録画結果は別々に扱う。
+    if (hasState && ShouldReleaseFailedInternalRecordLease(req.instance)) {
         DebugLogFormat(
-            L"[ReservationExecution][STOP] entry not found inst=%u",
+            L"[ReservationExecution][STOP-START-FAILED] inst=%u tuner=%d",
+            static_cast<unsigned>(req.instance), tunerIndex);
+        if (hasEntry || state.hasEntrySnapshot) {
+            if (!state.stopSeen) {
+                WriteSystemFailLog_(entry, L"internal-record-stop",
+                    L"録画開始に失敗したため、録画データは生成されていません。");
+                UpdateActiveStop_(entry, req, false);
+            }
+        }
+        if (hasEntry) (void)CompleteProgramReservationGroup_(req.instance);
+        return;
+    }
+
+    if (state.handoffStopped) {
+        // The next reservation owns this tuner now. Do not send any command
+        // to BonDriver or TVTest from the old RecStop.
+        if (hasEntry) (void)CompleteProgramReservationGroup_(req.instance);
+        DebugLogFormat(L"[ReservationExecution][HANDOFF-OLD-STOP] inst=%u",
             static_cast<unsigned>(req.instance));
         return;
     }
+
+    // A reservation that never entered preparation/start must not close an
+    // unrelated TVTest on a worker's fallback tuner.
+    if (!hasState && CanReleaseReservationTunerLease(req.instance)) {
+        if (hasEntry) (void)CompleteProgramReservationGroup_(req.instance);
+        return;
+    }
+
+    // Actual recording state, not current configuration, selects the backend.
+    // Also works when the reservation row was removed while recording.
+    if (!hasEntry && !state.hasEntrySnapshot) {
+        DebugLogFormat(L"[ReservationExecution][STOP-SAFETY] missing entry and snapshot inst=%u",
+            static_cast<unsigned>(req.instance));
+        return; // MainUI retains any active lease.
+    }
+    if (state.internalRecordTunerIndex >= 0) tunerIndex = state.internalRecordTunerIndex;
+    else if (state.tvTestRecordTunerIndex >= 0) tunerIndex = state.tvTestRecordTunerIndex;
 
     bool succeeded = true;
 
@@ -2932,7 +3187,8 @@ void Reservation_ExecutionManager::OnRecStop(
         WriteSystemEndLog_(entry, succeeded);
         UpdateActiveStop_(entry, req, succeeded);
 
-        const bool completed = CompleteProgramReservationGroup_(req.instance);
+        const bool completed = !hasEntry ||
+            (succeeded && CompleteProgramReservationGroup_(req.instance));
         if (!completed) {
             SystemInfoLogWarn(
                 L"%ls予約の終了後削除に失敗しました。番組=\"%ls\" 放送局=\"%ls\" instance=%u",
@@ -2960,8 +3216,9 @@ void Reservation_ExecutionManager::OnRecStop(
 
         UpdateActiveStop_(entry, req, recordStopped);
 
-        const bool completed =
-            CompleteProgramReservationGroup_(req.instance);
+        const bool safe = CanReleaseReservationTunerLease(req.instance);
+        const bool completed = !hasEntry ||
+            (safe && CompleteProgramReservationGroup_(req.instance));
 
         if (!completed) {
             SystemInfoLogWarn(
@@ -2986,7 +3243,8 @@ void Reservation_ExecutionManager::OnRecStop(
         L"未知の予約モードの終了処理です。");
 
     UpdateActiveStop_(entry, req, false);
-    (void)CompleteProgramReservationGroup_(req.instance);
+    if (hasEntry && CanReleaseReservationTunerLease(req.instance))
+        (void)CompleteProgramReservationGroup_(req.instance);
 }
 
 bool Reservation_ExecutionManager::StartInternalRecordReservation_(
@@ -3008,15 +3266,7 @@ bool Reservation_ExecutionManager::StartInternalRecordReservation_(
         return true;
     }
 
-    // 準備時間を最上位にする。
-    // 同じチューナーで前録画が動いている場合は、前録画を止めて次予約を優先する。
-    if (!StopInternalRecordOwnerForPreparePriority_(
-        tunerIndex,
-        req.instance,
-        entry)) {
-        return false;
-    }
-
+    // Early stop is permitted only in TryStopForConsecutivePrepare().
     std::uint32_t busyInstance = 0;
     if (!TryAcquireInternalRecordTuner_(
         tunerIndex,
@@ -3224,7 +3474,7 @@ bool Reservation_ExecutionManager::StartInternalRecordReservation_(
 
             if (vr.serviceMatched &&
                 !verifyState->serviceLogged.exchange(true, std::memory_order_acq_rel)) {
-                
+
 
                 DebugLogFormat(
                     L"[ReservationVerify][SERVICE-MATCH] inst=%u block=%llu tsid=%u sid=%u source=%ls reason=%ls",
@@ -3240,7 +3490,7 @@ bool Reservation_ExecutionManager::StartInternalRecordReservation_(
                 verifyTarget.eventId != 0 &&
                 observed.eventId == verifyTarget.eventId &&
                 !verifyState->programLogged.exchange(true, std::memory_order_acq_rel)) {
-                
+
 
                 DebugLogFormat(
                     L"[ReservationVerify][PROGRAM-MATCH] inst=%u block=%llu eventId=%u tsid=%u sid=%u",
@@ -3351,11 +3601,15 @@ bool Reservation_ExecutionManager::StopInternalRecordReservation_(
     }
 
     const auto rr = rawTsRecorder_.Stop(req.instance);
+    if (rawTsRecorder_.IsRunning(req.instance)) {
+        WriteSystemFailLog_(entry, L"internal-record-stop", rr.reason);
+        return false;
+    }
 
     const auto eitFlush =
         recordingEitAnalyzer_.Flush(req.instance);
-    
-    NotifyRecordingEitUpdated_(req.instance,eitFlush);
+
+    NotifyRecordingEitUpdated_(req.instance, eitFlush);
 
     recordingEitAnalyzer_.Reset(req.instance);
 
@@ -3500,10 +3754,45 @@ bool Reservation_ExecutionManager::StopTvTestRecordOwnerForPreparePriority_(
         return true;
     }
 
+
     TaskListManager::TaskEntry ownerEntry{};
+
     if (!FindReservationEntry_(owner, ownerEntry)) {
-        ownerEntry = requestEntry;
+        return false;
     }
+
+    const bool sameTuner =
+        tunerIndex >= 0 &&
+        ownerEntry.request.preferredTunerIndex == tunerIndex &&
+        requestEntry.request.preferredTunerIndex == tunerIndex;
+
+    const bool consecutive =
+        !ownerEntry.reserve.endDate.empty() &&
+        !ownerEntry.reserve.endTime.empty() &&
+        ownerEntry.reserve.endDate ==
+        requestEntry.reserve.startDate &&
+        ownerEntry.reserve.endTime ==
+        requestEntry.reserve.startTime;
+
+    if (!sameTuner ||
+        !consecutive ||
+        !requestEntry.enabled ||
+        !IsRecord_(ownerEntry) ||
+        !IsRecord_(requestEntry)) {
+
+        DebugLogFormat(
+            L"[ReservationExecution][TVTEST-PREPARE-PRIORITY-SKIP] "
+            L"tuner=%d owner=%u request=%u "
+            L"sameTuner=%d consecutive=%d",
+            tunerIndex,
+            static_cast<unsigned>(owner),
+            static_cast<unsigned>(requestInstance),
+            sameTuner ? 1 : 0,
+            consecutive ? 1 : 0);
+
+        return false;
+    }
+
 
     const std::wstring ownerPath =
         GetActiveRecordFilePath_(owner);
@@ -3575,6 +3864,7 @@ void Reservation_ExecutionManager::StopTvTestRecordOnlyFromMonitor_(
     const std::wstring& recordPath) noexcept
 {
     try {
+        if (!IsTvTestRecordOwner_(tunerIndex, instance)) return;
         auto controller = BuildTvTestController_(tunerIndex);
 
         const auto rec = controller.SendRawCommand(L"STOP_RECORD");

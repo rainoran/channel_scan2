@@ -11,6 +11,9 @@
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
+#include <fstream>
+#include <limits>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -180,6 +183,43 @@ namespace
         return GetExeDir_() / L"config.ini";
     }
 
+    // PluginTab が保存する既存 [Plugins] の設定を使用する。
+    // 未登録、無効、不正な設定は通常の RawTS として扱う。
+    bool IsB25RecordingEnabled_(const std::wstring& configIniPath) noexcept
+    {
+        try {
+            const std::wstring iniPath = configIniPath.empty()
+                ? MakeDefaultConfigIniPath_().wstring() : configIniPath;
+            if (iniPath.empty()) return false;
+
+            const UINT count = (std::min)(
+                ::GetPrivateProfileIntW(L"Plugins", L"Count", 0, iniPath.c_str()),
+                4096u);
+            bool enabled = false;
+            for (UINT i = 0; i < count; ++i) {
+                const std::wstring prefix = L"Plugin" + std::to_wstring(i);
+                const std::wstring fileKey = prefix + L"_File";
+                const std::wstring enabledKey = prefix + L"_Enabled";
+                wchar_t fileName[MAX_PATH]{};
+                ::GetPrivateProfileStringW(L"Plugins", fileKey.c_str(), L"",
+                    fileName, static_cast<DWORD>(_countof(fileName)), iniPath.c_str());
+                if (::CompareStringOrdinal(fileName, -1, L"B25Plugin.dll", -1,
+                    TRUE) != CSTR_EQUAL) continue;
+
+                wchar_t flag[16]{};
+                ::GetPrivateProfileStringW(L"Plugins", enabledKey.c_str(), L"0",
+                    flag, static_cast<DWORD>(_countof(flag)), iniPath.c_str());
+                // 重複登録に無効が含まれる場合も無効を優先する。
+                if (flag[0] != L'1' || flag[1] != L'\0') return false;
+                enabled = true;
+            }
+            return enabled;
+        }
+        catch (...) {
+            return false;
+        }
+    }
+
     std::filesystem::path MakeDefaultChannelListPath_(
         int space)
     {
@@ -279,36 +319,55 @@ namespace
         out.clear();
         reason.clear();
 
-        FILE* fp = nullptr;
-        if (_wfopen_s(&fp, path.wstring().c_str(), L"rb") != 0 || fp == nullptr) {
-            reason = L"ファイルを開けません: " + path.wstring();
-            return false;
-        }
-
+        const std::wstring pathText = path.wstring();
         std::vector<unsigned char> bytes;
+        {
+            // 短時間のテキスト読み込みのみ。FILE*を直接扱わない。
+            // filesystem::pathを渡してWindowsのUnicodeパスを維持する。
+            std::ifstream file(path, std::ios::binary | std::ios::ate);
+            if (!file.is_open() || !file) {
+                reason = L"ファイルを開けません: " + pathText;
+                return false;
+            }
 
-        std::fseek(fp, 0, SEEK_END);
-        const long size = std::ftell(fp);
-        std::fseek(fp, 0, SEEK_SET);
+            const std::streamoff size = file.tellg();
+            if (size < 0) {
+                reason = L"ファイルサイズを取得できません: " + pathText;
+                return false;
+            }
 
-        if (size > 0) {
-            bytes.resize(static_cast<std::size_t>(size));
+            const auto byteCount = static_cast<std::uintmax_t>(size);
+            if (byteCount > static_cast<std::uintmax_t>(bytes.max_size()) ||
+                byteCount > static_cast<std::uintmax_t>(
+                    (std::numeric_limits<std::streamsize>::max)())) {
+                reason = L"ファイルサイズが読み込み可能範囲を超えています: " + pathText;
+                return false;
+            }
 
-            const std::size_t readSize =
-                std::fread(bytes.data(), 1, bytes.size(), fp);
+            if (!file.seekg(0, std::ios::beg)) {
+                reason = L"ファイル先頭への移動に失敗しました: " + pathText;
+                return false;
+            }
 
-            if (readSize != bytes.size()) {
-                std::fclose(fp);
-                reason = L"ファイル読み込みサイズが一致しません: " + path.wstring();
+            if (byteCount != 0) {
+                bytes.resize(static_cast<std::size_t>(byteCount));
+                const auto readSize = static_cast<std::streamsize>(byteCount);
+                if (!file.read(reinterpret_cast<char*>(bytes.data()), readSize) ||
+                    file.gcount() != readSize) {
+                    reason = L"ファイル読み込みサイズが一致しません: " + pathText;
+                    return false;
+                }
+            }
+            // 例外時はifstreamが解放する。連続TSの寿命管理には触れない。
+            file.close();
+            if (file.fail()) {
+                reason = L"ファイルを閉じられません: " + pathText;
                 return false;
             }
         }
 
-        std::fclose(fp);
-        fp = nullptr;
-
         if (!DecodeBytesToWide_(bytes, out)) {
-            reason = L"テキストデコードに失敗しました: " + path.wstring();
+            reason = L"テキストデコードに失敗しました: " + pathText;
             return false;
         }
 
@@ -802,6 +861,73 @@ namespace
         }
     }
 
+    struct PluginFileSink_ {
+        HANDLE file = INVALID_HANDLE_VALUE;
+        std::uint64_t bytes = 0;
+        std::uint64_t packets = 0;
+        std::wstring error;
+    };
+
+    std::int32_t __cdecl EmitPluginFile_(
+        void* user, const std::uint8_t* data, std::size_t size) noexcept
+    {
+        auto* sink = static_cast<PluginFileSink_*>(user);
+        if (!sink || !data || !size || (size % TS_PACKET_SIZE) != 0)
+            return 0;
+        try {
+            if (!WriteExact_(sink->file, data, size, sink->error))
+                return 0;
+            sink->bytes += static_cast<std::uint64_t>(size);
+            sink->packets += static_cast<std::uint64_t>(size / TS_PACKET_SIZE);
+            return 1;
+        }
+        catch (...) {
+            return 0;
+        }
+    }
+
+    bool WriteFilteredPackets_(
+        TscepgTsOutputFilterPort& port,
+        HANDLE file,
+        const std::vector<TsPacket>& packets,
+        std::uint64_t& outBytes,
+        std::uint64_t& outPackets,
+        std::wstring& reason)
+    {
+        outBytes = 0;
+        outPackets = 0;
+        if (packets.empty()) {
+            reason = L"TSパケットが空です。";
+            return false;
+        }
+        PluginFileSink_ sink{};
+        sink.file = file;
+        bool ok = false;
+        if constexpr (sizeof(TsPacket) == TS_PACKET_SIZE) {
+            ok = port.Process(
+                reinterpret_cast<const std::uint8_t*>(packets.data()),
+                packets.size() * static_cast<std::size_t>(TS_PACKET_SIZE),
+                &EmitPluginFile_, &sink, reason);
+        }
+        else {
+            std::vector<std::uint8_t> flattened;
+            flattened.reserve(packets.size() * static_cast<std::size_t>(TS_PACKET_SIZE));
+            for (const auto& p : packets) {
+                if (p.size() != TS_PACKET_SIZE || p.data() == nullptr) {
+                    reason = L"TsPacketのサイズが不正です。";
+                    return false;
+                }
+                flattened.insert(flattened.end(), p.data(), p.data() + p.size());
+            }
+            ok = port.Process(flattened.data(), flattened.size(),
+                &EmitPluginFile_, &sink, reason);
+        }
+        outBytes = sink.bytes;
+        outPackets = sink.packets;
+        if (!ok && reason.empty()) reason = sink.error;
+        return ok;
+    }
+
     void DrainInitialBlocks_(
         IBonDriver2* bon,
         int discardBlocks,
@@ -1204,6 +1330,31 @@ bool Reservation_RawTsRecorder::Start(
     session->lastDataTickMs = session->startTickMs;
     session->file = file;
 
+    // プラグインは任意機能。ワーカー起動前に出力方式を確定する。
+    // DLL が無い場合や初期化に失敗した場合も生TS保存を継続する。
+    std::wstring pluginError;
+    const bool isReservation = req.purpose == StartPurpose::ReservationRecord;
+    const bool enableOutputPlugin = isReservation && req.enableTsOutputPlugin &&
+        IsB25RecordingEnabled_(req.configIniPath);
+    if (!session->outputPort.Open(enableOutputPlugin, pluginError)) {
+        // まだ TS を入力していないので、安全に RawTS に移行できる。
+        session->outputPort.Reset();
+        DebugLogFormat(
+            L"[RawTsRecorder][B25-FALLBACK] instance=%u mode=RawTS reason=%ls",
+            static_cast<unsigned>(req.instance),
+            pluginError.empty() ? L"(unknown)" : pluginError.c_str());
+    }
+
+    // ワーカーが出力ポートを操作し始める前に状態を取得する。
+    const bool outputPluginActive = session->outputPort.Active();
+    if (isReservation) {
+        DebugLogFormat(
+            L"[RawTsRecorder][B25-MODE] instance=%u enabled=%d active=%d mode=%ls",
+            static_cast<unsigned>(req.instance),
+            enableOutputPlugin ? 1 : 0, outputPluginActive ? 1 : 0,
+            outputPluginActive ? L"B25" : L"RawTS");
+    }
+
     {
 #if defined(_MSC_VER)
 #pragma warning(suppress: 26110)
@@ -1212,6 +1363,7 @@ bool Reservation_RawTsRecorder::Start(
 
         session->stat.ok = true;
         session->stat.outputPath = req.outputPath;
+        session->stat.outputPluginActive = outputPluginActive;
 
         session->stat.channelResolved = channelResolved;
         session->stat.resolvedChannel = channelToSet;
@@ -1251,6 +1403,7 @@ bool Reservation_RawTsRecorder::Start(
             sessions_.erase(req.instance);
         }
 
+        session->outputPort.Reset();
         CloseHandleSafe_(session->file);
 
         if (out) {
@@ -1274,9 +1427,10 @@ bool Reservation_RawTsRecorder::Start(
     }
 
     DebugLogFormat(
-        L"[RawTsRecorder][START] instance=%u purpose=%d path=%ls setCh=%d setChOk=%d resolved=%d fromConfig=%d serviceEnabled=%d ch=%d sig=%d sigOk=%d discardBlocks=%llu discardPackets=%llu",
+        L"[RawTsRecorder][START] instance=%u purpose=%d outputPlugin=%d path=%ls setCh=%d setChOk=%d resolved=%d fromConfig=%d serviceEnabled=%d ch=%d sig=%d sigOk=%d discardBlocks=%llu discardPackets=%llu",
         static_cast<unsigned>(req.instance),
         static_cast<int>(req.purpose),
+        outputPluginActive ? 1 : 0,
         req.outputPath.c_str(),
         channelSetTried ? 1 : 0,
         channelSetOk ? 1 : 0,
@@ -1314,7 +1468,6 @@ Reservation_RawTsRecorder::Result Reservation_RawTsRecorder::Stop(
         }
 
         session = it->second;
-        sessions_.erase(it);
     }
 
     session->stopRequested.store(true, std::memory_order_release);
@@ -1327,9 +1480,12 @@ Reservation_RawTsRecorder::Result Reservation_RawTsRecorder::Stop(
             MarkFailure_(
                 session,
                 L"録画ワーカースレッドの join に失敗しました。");
+            // Keep the session registered and its resources alive.
+            return Snapshot_(session);
         }
     }
 
+    session->outputPort.Reset();
     if (session->file != INVALID_HANDLE_VALUE &&
         session->file != nullptr) {
         ::FlushFileBuffers(session->file);
@@ -1353,6 +1509,11 @@ Reservation_RawTsRecorder::Result Reservation_RawTsRecorder::Stop(
     }
 
     Result r = Snapshot_(session);
+    {
+        std::scoped_lock mapGuard(mutex_);
+        const auto it = sessions_.find(instance);
+        if (it != sessions_.end() && it->second == session) sessions_.erase(it);
+    }
 
     DebugLogFormat(
         L"[RawTsRecorder][STOP] instance=%u ok=%d bytes=%llu packets=%llu blocks=%llu recvFail=%llu writeFail=%llu callbackFail=%llu discardBlocks=%llu discardPackets=%llu path=%ls reason=%ls",
@@ -1412,6 +1573,7 @@ void Reservation_RawTsRecorder::ResetAll() noexcept
             }
         }
 
+        session->outputPort.Reset();
         if (session->file != INVALID_HANDLE_VALUE &&
             session->file != nullptr) {
             ::FlushFileBuffers(session->file);
@@ -1440,6 +1602,7 @@ void Reservation_RawTsRecorder::Worker_(
 
     std::vector<TsPacket> packets;
     packets.reserve(4096);
+    bool pluginHealthy = true;
 
     while (!session->stopRequested.load(std::memory_order_acquire)) {
         packets.clear();
@@ -1478,15 +1641,20 @@ void Reservation_RawTsRecorder::Worker_(
         std::uint64_t packetCount = 0;
         std::wstring reason;
 
-        const bool writeOk =
-            WritePackets_(
-                session->file,
-                packets,
-                bytes,
-                packetCount,
-                reason);
+        bool writeOk = false;
+        try {
+            writeOk = session->outputPort.Active()
+                ? WriteFilteredPackets_(session->outputPort,
+                    session->file, packets, bytes, packetCount, reason)
+                : WritePackets_(session->file, packets, bytes, packetCount, reason);
+        }
+        catch (...) {
+            writeOk = false;
+            reason = L"TS出力処理で例外が発生しました。";
+        }
 
         if (!writeOk) {
+            pluginHealthy = false;
             MarkFailure_(
                 session,
                 reason.empty()
@@ -1542,6 +1710,20 @@ void Reservation_RawTsRecorder::Worker_(
         }
     }
 
+    // Process remaining decoder output before closing the file.
+    if (pluginHealthy && session->outputPort.Active()) {
+        PluginFileSink_ sink{};
+        sink.file = session->file;
+        std::wstring flushError;
+        if (!session->outputPort.Finish(&EmitPluginFile_, &sink, flushError)) {
+            MarkFailure_(session,
+                flushError.empty() ? L"TS出力プラグインのFlush失敗" : flushError);
+        }
+        else if (sink.bytes != 0) {
+            AddWriteStats_(session, sink.bytes, sink.packets);
+        }
+    }
+    session->outputPort.Reset();
     if (session->file != INVALID_HANDLE_VALUE &&
         session->file != nullptr) {
         ::FlushFileBuffers(session->file);

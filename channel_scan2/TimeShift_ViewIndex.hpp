@@ -199,6 +199,10 @@ public:
         // 失敗時も作業キャッシュを削除する。
         // 調査したい場合は false にする。
         bool deleteCacheOnFailure = false;
+
+        // B25Plugin.dllが存在する場合だけ最終TS出力を加工する。
+        // 生TSセグメントの保存処理には介入しない。
+        bool enableTsOutputPlugin = true;
     };
 
     struct BuildResult

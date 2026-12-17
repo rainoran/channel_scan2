@@ -49,7 +49,8 @@ namespace EpgBuildGUI
         FixedProgramPageWriter = 1,
         FixedPlugin = 2,
         AutoPluginThenLegacy = 3,
-        FixedLite = 4
+        FixedLite = 4,
+        FixedSlim = 5
     };
 
     enum class EpgCaptureMode : uint32_t

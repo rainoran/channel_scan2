@@ -114,7 +114,8 @@ private:
     bool AcquireReservationTuner_(
         int requestedTunerIndex,
         const TimeKeeper::TaskRequest& req,
-        TunerPortManager::Lease& outLease) noexcept;
+        TunerPortManager::Lease& outLease,
+        bool allowFallback = true) noexcept;
     bool GetReservationTunerLease_(
         std::uint32_t instance,
         TunerPortManager::Lease& outLease) noexcept;
@@ -176,6 +177,9 @@ private:
     AppWorker::AppWorkerPool workerPool_{};
 
     TunerPortManager tunerPortManager_{};
+    // 予約の準備・開始・停止とリースの引き継ぎを直列化する。
+    // reservationLeaseMutex_ は管理表の短時間操作専用。
+    std::mutex reservationExecutionMutex_{};
     std::mutex reservationLeaseMutex_{};
     std::unordered_map<std::uint32_t, TunerPortManager::Lease>
         reservationTunerLeases_{};

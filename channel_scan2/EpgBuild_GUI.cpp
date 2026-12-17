@@ -4,6 +4,7 @@
 #include "ConfigManager.h"
 #include "EpgHtmlPortal_Common.hpp"
 #include "EpgHtmlLite.hpp"
+#include "EpgHtmlSlim.hpp"
 #include "EpgHtmlLite_DateSplit.hpp"
 #include "EitEventUpdateUnit.hpp"
 #include "EITEventSortUnit.hpp"
@@ -244,6 +245,7 @@ namespace EpgBuildGUI
         case HtmlRenderRoute::FixedPlugin:            return L"FixedPlugin";
         case HtmlRenderRoute::AutoPluginThenLegacy:   return L"AutoPluginThenLegacy";
         case HtmlRenderRoute::FixedLite:              return L"FixedLite";
+        case HtmlRenderRoute::FixedSlim:              return L"FixedSlim";
         default:                                      return L"Unknown";
         }
     }
@@ -392,6 +394,8 @@ namespace EpgBuildGUI
             return Dst::AutoPluginThenLegacy;
         case Src::Lite:
             return Dst::FixedLite;
+        case Src::Slim:
+            return Dst::FixedSlim;
         case Src::Legacy:
         default:
             return Dst::FixedLegacy;
@@ -5701,6 +5705,40 @@ namespace EpgBuildGUI
     }
 
 
+    static bool TryGenerateWithSlim_(
+        const Options& o,
+        const EpgHtmlLite::SharedData* sharedData,
+        std::wstring& outIndexPath)
+    {
+        const std::size_t entries = sharedData ? sharedData->entries.size() : 0;
+        DebugLogFormat(
+            L"[EPG][DIAG][HTML][SLIM-DISPATCH-BEGIN] space=%d entries=%zu outputDir=%ls",
+            o.space, entries, o.outputDir.c_str());
+
+        EpgHtmlSlim::Context slimCtx{};
+        slimCtx.outputDir = std::filesystem::path(o.outputDir);
+        slimCtx.title = o.htmlTitle.empty() ? L"EPG" : o.htmlTitle;
+        slimCtx.space = o.space;
+        slimCtx.futureDays = 8;
+        slimCtx.pastKeepDays = 30;
+        slimCtx.sharedData = sharedData;
+        // EpgBuild_GUI owns the source data. Never release it here.
+
+        EpgHtmlSlim::Result slimResult{};
+        const bool ok = EpgHtmlSlim::Generate(slimCtx, &slimResult);
+        DebugLogFormat(
+            L"[EPG][DIAG][HTML][SLIM-DISPATCH-END] ok=%d entries=%zu files=%zu index=%ls reason=%ls",
+            ok ? 1 : 0, entries, slimResult.generatedFiles.size(),
+            slimResult.indexPath.c_str(), slimResult.errorMessage.c_str());
+        if (ok) {
+            outIndexPath = !slimResult.indexPath.empty()
+                ? slimResult.indexPath
+                : (slimCtx.outputDir / L"index.html").wstring();
+        }
+        return ok;
+    }
+
+
 
     void HtmlRendererHost::Reset() noexcept { Unload(); }
 
@@ -6824,7 +6862,9 @@ namespace EpgBuildGUI
             bon,
             epgDiagStart);
 
-        if (o.htmlRenderRoute == HtmlRenderRoute::FixedLite) {
+        if (o.htmlRenderRoute == HtmlRenderRoute::FixedLite ||
+            o.htmlRenderRoute == HtmlRenderRoute::FixedSlim) {
+            const bool isSlim = o.htmlRenderRoute == HtmlRenderRoute::FixedSlim;
             const std::wstring liteBaseBroadcastDate =
                 MakeLiteBaseBroadcastDateToday_();
 
@@ -6878,20 +6918,21 @@ namespace EpgBuildGUI
                 epgDiagStart);
 
             std::wstring liteIndexPath;
-            if (!TryGenerateWithLite_(
-                o,
-                res.mergedEpgPath,
-                chListPath,
-                &liteSharedData,
-                liteIndexPath)) {
+            const bool htmlOk = isSlim
+                ? TryGenerateWithSlim_(o, &liteSharedData, liteIndexPath)
+                : TryGenerateWithLite_(o, res.mergedEpgPath, chListPath,
+                    &liteSharedData, liteIndexPath);
+            if (!htmlOk) {
                 EpgDiagLogPhase_(
                     L"html-lite-failed",
                     o,
                     bon,
                     epgDiagStart);
 
-                SafeLog(cb, L"[ERROR][EPG] 軽量版HTML生成失敗");
-                DebugLog(L"[ERROR][EPG] lite html failed");
+                SafeLog(cb, isSlim ? L"[ERROR][EPG] Slim版HTML生成失敗"
+                    : L"[ERROR][EPG] 軽量版HTML生成失敗");
+                DebugLog(isSlim ? L"[ERROR][EPG] slim html failed"
+                    : L"[ERROR][EPG] lite html failed");
 
                 res.status = Status::HtmlFailed;
                 evalLog.End(res, targets.size());
@@ -6907,7 +6948,7 @@ namespace EpgBuildGUI
                 epgDiagStart);
 
             DebugLogFormat(
-                L"[EPG][DIAG][HTML][LITE-RESULT] ok=1 bon=%p index=%ls entries=%zu",
+                L"[EPG][DIAG][HTML][SHARED-RESULT] ok=1 bon=%p index=%ls entries=%zu",
                 static_cast<void*>(bon),
                 res.htmlPath.c_str(),
                 liteSharedData.entries.size());

@@ -25,6 +25,11 @@
 #include "MPMCRingBuffer.hpp"
 #include "FilterManager.hpp"
 #include "TsRingMemoryPolicy.hpp"
+#include "MemoryBudgetManager.hpp"
+
+#ifndef TSCEPG_MEMORY_BUDGET_EVENT_LOG
+#define TSCEPG_MEMORY_BUDGET_EVENT_LOG 1
+#endif
 
 #if defined(_M_IX86)
 #include "Memory_policy.hpp"
@@ -50,10 +55,12 @@ public:
     explicit FilterManagerRunner(
         FilterManager* manager,
         Ring* ring,
-        std::size_t historyPackets = TSCEPG::TsRingMemoryPolicy::kDefaultHistoryPackets) noexcept
+        std::size_t historyPackets = TSCEPG::TsRingMemoryPolicy::kDefaultHistoryPackets,
+        std::uint32_t tunerId = TSCEPG::MemoryBudget::UnknownTuner) noexcept
         : filterManager_(manager),
         ringBuffer_(ring),
-        historyCapacity_(TSCEPG::TsRingMemoryPolicy::NormalizeHistoryPackets(historyPackets))
+        historyCapacity_(TSCEPG::TsRingMemoryPolicy::NormalizeHistoryPackets(historyPackets)),
+        tunerId_(tunerId)
     {
     }
 
@@ -62,8 +69,9 @@ public:
 
     ~FilterManagerRunner() noexcept
     {
-        // 通常経路はStop()を明示実行。デストラクタは異常経路の保険。
-        Stop();
+        // 通常経路はStop() -> Reset()を明示実行。
+        // 失念した場合も最後の保険としてjoin後に実メモリ解放・予算返却。
+        Reset();
     }
 
     void Start() noexcept
@@ -81,19 +89,70 @@ public:
         overwrittenHistoryPackets_.store(0, std::memory_order_relaxed);
         stopFlag_.store(false, std::memory_order_release);
 
+        activeHistoryCapacity_ = 0;
+        historySuppressed_.store(false, std::memory_order_relaxed);
         if (historyCapacity_ != 0) {
-            try {
-                // 診断リングは実行前に一括確保し、ホットパスで再確保しない。
-                extractedPackets_.resize(historyCapacity_);
+            TSCEPG::MemoryBudget::Denied deniedReason =
+                TSCEPG::MemoryBudget::Denied::None;
+            bool historyReady = historyBudget_.IsHeld();
+            bool newReservation = false;
+            if (!historyReady) {
+                std::size_t requestedBytes = 0;
+                if (TSCEPG::MemoryBudget::TryCalculateBytes(
+                    historyCapacity_, sizeof(TsPacket), requestedBytes) &&
+                    requestedBytes != 0) {
+                    historyReady = TSCEPG::MemoryBudget::TryReserveForTuner(
+                        TSCEPG::MemoryBudget::Group::Debug, tunerId_,
+                        static_cast<std::uint64_t>(requestedBytes), historyBudget_,
+                        TSCEPG::MemoryBudget::Priority::Optional, &deniedReason);
+                    newReservation = historyReady;
+                }
             }
-            catch (const std::bad_alloc&) {
-                RecordBadAlloc_(L"TS_RUNNER_HISTORY_ALLOC");
-                workerError_.store(WorkerError::HistoryAllocation, std::memory_order_release);
-                return;
+            if (historyReady) {
+                try {
+                    // 診断用履歴のみ。受信ループ開始前に一括確保。
+                    extractedPackets_.resize(historyCapacity_);
+                    if (newReservation && !historyBudget_.Confirm()) {
+                        historyReady = false;
+                    }
+                }
+                catch (const std::bad_alloc&) {
+                    RecordBadAlloc_(L"TS_RUNNER_HISTORY_ALLOC");
+                    historyReady = false;
+                }
+                catch (...) {
+                    historyReady = false;
+                }
             }
-            catch (...) {
-                workerError_.store(WorkerError::HistoryAllocation, std::memory_order_release);
-                return;
+            if (historyReady) {
+                activeHistoryCapacity_ = historyCapacity_;
+#if TSCEPG_MEMORY_BUDGET_EVENT_LOG
+                try {
+                    DebugLogFormat(
+                        L"[MEM-BUDGET][HISTORY][RESERVED] tuner=%u packets=%zu bytes=%llu reused=%u",
+                        static_cast<unsigned>(tunerId_), activeHistoryCapacity_,
+                        static_cast<unsigned long long>(historyBudgetBytes_()),
+                        newReservation ? 0U : 1U);
+                }
+                catch (...) {}
+#endif
+            }
+            else {
+                // 診断履歴を諦めてもTS解析は継続する。既存受信リングは触らない。
+                std::vector<TsPacket>().swap(extractedPackets_);
+                historyBudget_.Reset();
+                historySuppressed_.store(true, std::memory_order_release);
+                historyCount_ = 0;
+                historyNext_ = 0;
+#if TSCEPG_MEMORY_BUDGET_EVENT_LOG
+                try {
+                    DebugLogFormat(
+                        L"[MEM-BUDGET][HISTORY][SUPPRESSED] tuner=%u packets=%zu reason=%ls",
+                        static_cast<unsigned>(tunerId_), historyCapacity_,
+                        TSCEPG::MemoryBudget::DeniedText(deniedReason));
+                }
+                catch (...) {}
+#endif
             }
         }
 
@@ -117,13 +176,34 @@ public:
     void Reset() noexcept
     {
         Stop();
-        std::vector<TsPacket>().swap(extractedPackets_); // メモリを明示解放
+        const bool wasManaged = historyBudget_.IsHeld();
+        const std::uint64_t releasedBytes = historyBudgetBytes_();
+        std::vector<TsPacket>().swap(extractedPackets_); // 実メモリを先に解放
+        historyBudget_.Reset(); // その後で予算を返却
+#if TSCEPG_MEMORY_BUDGET_EVENT_LOG
+        if (wasManaged) {
+            try {
+                DebugLogFormat(
+                    L"[MEM-BUDGET][HISTORY][RELEASED] tuner=%u bytes=%llu",
+                    static_cast<unsigned>(tunerId_),
+                    static_cast<unsigned long long>(releasedBytes));
+            }
+            catch (...) {}
+        }
+#endif
+        activeHistoryCapacity_ = 0;
+        historySuppressed_.store(false, std::memory_order_release);
         historyCount_ = 0;
         historyNext_ = 0;
         historyFinalized_ = true;
         processedPackets_.store(0, std::memory_order_relaxed);
         overwrittenHistoryPackets_.store(0, std::memory_order_relaxed);
         workerError_.store(WorkerError::None, std::memory_order_release);
+    }
+
+    [[nodiscard]] bool IsHistorySuppressedByMemory() const noexcept
+    {
+        return historySuppressed_.load(std::memory_order_acquire);
     }
 
     [[nodiscard]] WorkerError GetWorkerError() const noexcept
@@ -155,6 +235,13 @@ public:
     }
 
 private:
+    [[nodiscard]] std::uint64_t historyBudgetBytes_() const noexcept
+    {
+        return historyBudget_.IsHeld()
+            ? static_cast<std::uint64_t>(historyCapacity_) * sizeof(TsPacket)
+            : 0ULL;
+    }
+
     static void RecordBadAlloc_(const wchar_t* stage) noexcept
     {
 #if defined(_M_IX86)
@@ -176,10 +263,10 @@ private:
     void FinalizeHistory_() noexcept
     {
         if (historyFinalized_) return;
-        if (historyCapacity_ == 0) {
+        if (activeHistoryCapacity_ == 0) {
             extractedPackets_.clear();
         }
-        else if (historyCount_ < historyCapacity_) {
+        else if (historyCount_ < activeHistoryCapacity_) {
             extractedPackets_.resize(historyCount_); // 縮小のみ、追加確保なし
         }
         else if (historyNext_ != 0) {
@@ -192,13 +279,13 @@ private:
 
     void RecordPacket_(const TsPacket& pkt) noexcept
     {
-        if (historyCapacity_ == 0) return;
+        if (activeHistoryCapacity_ == 0) return;
 
         extractedPackets_[historyNext_] = pkt;
         ++historyNext_;
-        if (historyNext_ == historyCapacity_) historyNext_ = 0;
+        if (historyNext_ == activeHistoryCapacity_) historyNext_ = 0;
 
-        if (historyCount_ < historyCapacity_) {
+        if (historyCount_ < activeHistoryCapacity_) {
             ++historyCount_;
         }
         else {
@@ -245,9 +332,14 @@ private:
     std::atomic<std::uint64_t> overwrittenHistoryPackets_{ 0 };
 
     std::size_t historyCapacity_ = 0;
+    std::size_t activeHistoryCapacity_ = 0;
+    std::uint32_t tunerId_ = TSCEPG::MemoryBudget::UnknownTuner;
+    std::atomic<bool> historySuppressed_{ false };
     std::size_t historyCount_ = 0;
     std::size_t historyNext_ = 0;
     bool historyFinalized_ = true;
+    // 宣言順序: extractedPackets_の実破棄後に予約トークンを破棄する。
+    TSCEPG::MemoryBudget::Reservation historyBudget_{};
     std::vector<TsPacket> extractedPackets_;
 };
 

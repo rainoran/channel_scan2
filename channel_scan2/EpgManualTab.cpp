@@ -48,9 +48,11 @@ namespace
         return (GetExeDirectoryPath_() / L"tasks.ini").wstring();
     }
 
-    std::wstring GetDefaultEpgIndexHtmlPath_()
+    std::filesystem::path GetSelectedEpgIndexHtmlPath_()
     {
-        return (GetExeDirectoryPath_() / L"epg_out" / L"index.html").wstring();
+        const auto& cfg = ConfigManager::GetInstance();
+        auto index = std::filesystem::path(cfg.GetPathEpgOutDir());
+        return index / L"index.html";
     }
 
     bool OpenPathWithShell_(const std::filesystem::path& targetPath)
@@ -480,6 +482,8 @@ namespace
             return L"自動";
         case ConfigManager::EpgHtmlRenderRoute::Lite:
             return L"軽量版（EpgHtmlLite）";
+        case ConfigManager::EpgHtmlRenderRoute::Slim:
+            return L"モバイル向け（EpgHtmlSlim）";
         case ConfigManager::EpgHtmlRenderRoute::Legacy:
         default:
             return L"旧番組表";
@@ -554,7 +558,7 @@ void EpgManualTab::Show(bool show)
     }
 }
 
-void EpgManualTab::Move(const RECT& rc)
+void EpgManualTab::Move(const RECT& rc) const
 {
     if (!hWnd_) return;
     MoveWindow(hWnd_, rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top, TRUE);
@@ -598,7 +602,7 @@ void EpgManualTab::SetBusyState(bool busy)
     }
 }
 
-void EpgManualTab::ApplyBusyStateToControls_()
+void EpgManualTab::ApplyBusyStateToControls_() const
 {
     if (!hWnd_) return;
 
@@ -723,12 +727,16 @@ LRESULT EpgManualTab::HandleMessage(UINT msg, WPARAM wp, LPARAM lp)
                 log_(L"[EPG] 実行中ですが、閲覧用としてEPG表示を開きます。");
             }
 
-            const std::filesystem::path indexPath = GetDefaultEpgIndexHtmlPath_();
+            const std::filesystem::path indexPath = GetSelectedEpgIndexHtmlPath_();
 
             if (!std::filesystem::exists(indexPath)) {
                 if (log_) {
                     std::wstring msg = L"[EPG] index.html が見つかりません: ";
                     msg += indexPath.wstring();
+                    if (ConfigManager::GetInstance().GetEpgHtmlRenderRoute() ==
+                        ConfigManager::EpgHtmlRenderRoute::Slim) {
+                        msg += L" (Slim生成処理がEPG構築側に接続されているか確認してください)";
+                    }
                     log_(msg);
                 }
                 return 0;
@@ -892,6 +900,16 @@ void EpgManualTab::OnCreate()
             cbHtmlRenderRoute_, CB_SETITEMDATA, i2,
             static_cast<LPARAM>(ConfigManager::EpgHtmlRenderRoute::Lite));
 
+        // SlimはLiteの直下に追加する。既存の列挙値は変更しない。
+        const int iSlim = static_cast<int>(SendMessageW(
+            cbHtmlRenderRoute_, CB_ADDSTRING, 0,
+            reinterpret_cast<LPARAM>(L"モバイル向け（EpgHtmlSlim）")));
+        if (iSlim >= 0) {
+            SendMessageW(
+                cbHtmlRenderRoute_, CB_SETITEMDATA, iSlim,
+                static_cast<LPARAM>(ConfigManager::EpgHtmlRenderRoute::Slim));
+        }
+
         const int i3 = static_cast<int>(SendMessageW(
             cbHtmlRenderRoute_, CB_ADDSTRING, 0,
             reinterpret_cast<LPARAM>(L"プラグイン")));
@@ -945,7 +963,7 @@ void EpgManualTab::OnCreate()
     ApplyBusyStateToControls_();
 }
 
-void EpgManualTab::RebuildTaskListColumns_()
+void EpgManualTab::RebuildTaskListColumns_() const
 {
     if (!lvTasks_) return;
 
@@ -961,7 +979,7 @@ void EpgManualTab::RebuildTaskListColumns_()
     InsertTaskColumn_(lvTasks_, 7, L"状態", 70);
 }
 
-void EpgManualTab::LayoutControls_(int clientWidth, int clientHeight)
+void EpgManualTab::LayoutControls_(int clientWidth, int clientHeight) const
 {
     if (!hWnd_) return;
 
@@ -1105,7 +1123,7 @@ int EpgManualTab::GetMinute_() const
     return (v < 0) ? 0 : (v > 59 ? 59 : v);
 }
 
-void EpgManualTab::SetHourMinute_(int hhmm)
+void EpgManualTab::SetHourMinute_(int hhmm) const
 {
     int h = hhmm / 100;
     int m = hhmm % 100;
@@ -1303,7 +1321,7 @@ ConfigManager::EpgHtmlRenderRoute EpgManualTab::GetSelectedHtmlRenderRoute_() co
     return static_cast<ConfigManager::EpgHtmlRenderRoute>(static_cast<int>(data));
 }
 
-void EpgManualTab::ReloadHtmlRenderRouteSelection_()
+void EpgManualTab::ReloadHtmlRenderRouteSelection_() const
 {
     if (!cbHtmlRenderRoute_) return;
 

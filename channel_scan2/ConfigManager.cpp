@@ -397,6 +397,9 @@ static ConfigManager::EpgHtmlRenderRoute ParseEpgHtmlRenderRouteValue(const std:
     if (v == L"lite" || v == L"epghtmllite" || v == L"epg_html_lite") {
         return ConfigManager::EpgHtmlRenderRoute::Lite;
     }
+    if (v == L"slim" || v == L"epghtmlslim" || v == L"epg_html_slim") {
+        return ConfigManager::EpgHtmlRenderRoute::Slim;
+    }
 
     return ConfigManager::EpgHtmlRenderRoute::Legacy;
 }
@@ -412,6 +415,8 @@ static const wchar_t* ToIniEpgHtmlRenderRouteValue(ConfigManager::EpgHtmlRenderR
         return L"auto";
     case ConfigManager::EpgHtmlRenderRoute::Lite:
         return L"lite";
+    case ConfigManager::EpgHtmlRenderRoute::Slim:
+        return L"slim";
     case ConfigManager::EpgHtmlRenderRoute::Legacy:
     default:
         return L"legacy";
@@ -1924,16 +1929,16 @@ ConfigManager::NetworkSettings ConfigManager::LoadNetworkSettings() const
     NetworkSettings settings{};
 
     settings.enableServer =
-        ParseBool(ReadIniValue(L"Network", L"EnableServer", L"0"));
+        ParseBool(ReadIniValue(L"Network", L"EnableServer", L"1"));
     settings.allowRemoteAccess =
-        ParseBool(ReadIniValue(L"Network", L"AllowRemoteAccess", L"0"));
+        ParseBool(ReadIniValue(L"Network", L"AllowRemoteAccess", L"1"));
     settings.bindAddress = settings.allowRemoteAccess
         ? L"0.0.0.0"
         : L"127.0.0.1";
     settings.httpPort =
         ClampInt(ReadIniInt(L"Network", L"HttpPort", 8080), 1, 65535);
     settings.autoStartServer =
-        ParseBool(ReadIniValue(L"Network", L"AutoStartServer", L"0"));
+        ParseBool(ReadIniValue(L"Network", L"AutoStartServer", L"1"));
 
     // Schannel は未実装。設定値が残っていても現在は有効化しない。
     settings.enableHttps = false;
@@ -2205,11 +2210,11 @@ void ConfigManager::InitializeConfig()
     EnsureDefault(L"Path", L"EpgOutDir", L"epg_out");
     EnsureDefault(L"Path", L"EpgDataWorkDir", L"epg_work");
 
-    EnsureDefault(L"Network", L"EnableServer", L"0");
-    EnsureDefault(L"Network", L"BindAddress", L"127.0.0.1");
+    EnsureDefault(L"Network", L"EnableServer", L"1");
+    EnsureDefault(L"Network", L"BindAddress", L"0.0.0.0");
     EnsureDefault(L"Network", L"HttpPort", L"8080");
-    EnsureDefault(L"Network", L"AllowRemoteAccess", L"0");
-    EnsureDefault(L"Network", L"AutoStartServer", L"0");
+    EnsureDefault(L"Network", L"AllowRemoteAccess", L"1");
+    EnsureDefault(L"Network", L"AutoStartServer", L"1");
     EnsureDefault(L"Network", L"EnableHttps", L"0");
     EnsureDefault(L"Network", L"HttpsPort", L"8443");
     EnsureDefault(L"Network", L"PfxPath", L"");
@@ -2222,7 +2227,7 @@ void ConfigManager::InitializeConfig()
     EnsureDefault(L"Network", L"EnableCors", L"0");
     EnsureDefault(L"Network", L"OpenBrowserOnStart", L"1");
     EnsureDefault(L"Network", L"TlsMode", L"http");
-    EnsureDefault(L"Network", L"ListenScope", L"local");
+    EnsureDefault(L"Network", L"ListenScope", L"lan");
 
     EnsureDefault(L"TimeShift", L"RootFolder", L"timeshift");
     EnsureDefault(L"TimeShift", L"MaxBytesGB", L"100");

@@ -1,0 +1,165 @@
+﻿#include "EpgHtmlSlim_ReservationPage.hpp"
+#include "EpgHtmlSlim_PageNavigation.hpp"
+#include <string>
+namespace EpgHtmlSlim::ReservationPage {
+    std::string ReservationHtml() {
+        std::string out;
+        out += "<!doctype html><html lang=\"ja\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>\344\272\210\347\264\204\344\270\200\350\246\247 | EPG Slim</title><link rel=\"styleshe";
+        out += "et\" href=\"epg_slim_extra.css\"><script defer src=\"epg_slim_reservations.js?v=20261129b\"></script></head><body><main><header><h1>\344\272\210\347\264\204\344\270\200\350\246\247</h1><a href=\"../index.html\">\347\225\252\347\265\204\350\241\250\343\201\253\346\210\273\343\202\213</a><a href=\"reservation";
+        out += ".html\">\344\272\210\347\264\204\347\256\241\347\220\206</a><a href=\"search.html\">\347\225\252\347\265\204\346\244\234\347\264\242</a></header><div class=\"slim-search-controls\"><input id=\"word\" type=\"search\" placeholder=\"\344\272\210\347\264\204\345\220\215\343\203\273\346\224\276\351\200\201\345\261\200\343\201\247\346\244\234\347\264\242\"><select id=\"state\"><option valu";
+        out += "e=\"all\">\345\205\250\347\212\266\346\205\213</option><option value=\"enabled\">\346\234\211\345\212\271</option><option value=\"disabled\">\347\204\241\345\212\271</option></select><select id=\"mode\"><option value=\"all\">\345\205\250\344\272\210\347\264\204\347\250\256\345\210\245</option><option value=\"record\">";
+        out += "\351\214\262\347\224\273</option><option value=\"watch\">\350\246\226\350\201\264</option><option value=\"epg\">EPG</option></select><button id=\"reload\" type=\"button\">\346\233\264\346\226\260</button></div><p id=\"message\" aria-live=\"polite\">\350\252\255\350\276\274\344\270\255\342\200\246";
+        out += "</p><p id=\"count\"></p><section id=\"reservationRows\"></section></main></body></html>";
+        // Display policy only: existing saved end times take precedence.
+        const auto controlPos = out.find("<div class=\"slim-search-controls\">");
+        if (controlPos != std::string::npos) {
+            out.insert(controlPos, "<p class=\"slim-rsv-policy\">&#32066;&#20102;&#22659;&#30028;&#12399;&#12289;EIT&#12398;&#32153;&#32154;&#26178;&#38291;&#12414;&#12383;&#12399;&#27425;&#30058;&#32068;&#12398;&#38283;&#22987;&#26178;&#21051;&#12434;&#22522;&#28310;&#12395;&#34920;&#31034;&#12375;&#12414;&#12377;&#12290;&#26178;&#21051;&#12364;&#20445;&#23384;&#12373;&#12428;&#12390;&#12356;&#12394;&#12356;&#20104;&#32004;&#12399;&#26410;&#30906;&#23450;&#12392;&#34920;&#31034;&#12375;&#12414;&#12377;&#12290;</p>");
+        }
+        // Link to the Slim-only rule manager, not to a Lite page.
+        const auto headerEnd = out.find("</header>");
+        if (headerEnd != std::string::npos) {
+            out.insert(headerEnd, "<a href=\"auto_reserve.html\">&#33258;&#21205;&#20104;&#32004;&#12523;&#12540;&#12523;</a>");
+        }
+        out.insert(out.find("</head>"), "<style>\n.slim-rsv-day{margin:20px 0 9px;padding:7px 10px;font-size:15px;border-left:4px solid #6a98cf;background:#1b2a3d;color:#eef5ff}\n.slim-rsv-card{margin:8px 0 12px;padding:13px 14px;border:1px solid #3d516e;border-radius:9px;background:#1b2738;color:#edf3fc}\n.slim-rsv-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:10px}\n.slim-rsv-title{font-size:15px;line-height:1.55;flex:1;min-width:180px;overflow-wrap:anywhere}\n.slim-rsv-status{display:inline-flex;align-items:center;white-space:nowrap;padding:4px 9px;border-radius:6px;font-size:12px;font-weight:700;background:#394558;color:white}\n.slim-rsv-status.is-enabled{background:#a32332;color:white}.slim-rsv-status.is-disabled{background:#555e69;color:white}\n.slim-rsv-status.is-onair{background:#39654d;color:white}.slim-rsv-status.is-ended{background:#333e4e;color:#c9d0d9}\n.slim-rsv-info{display:flex;flex-wrap:wrap;gap:6px 20px;align-items:center;line-height:1.55}\n.slim-rsv-time{font-weight:700;font-variant-numeric:tabular-nums}.slim-rsv-service{color:#c7d7ed}.slim-rsv-mode{font-size:12px;padding:2px 7px;border:1px solid #516482;border-radius:5px;color:#d5e4f8}\n.slim-rsv-actions{margin-top:12px;display:flex;flex-wrap:wrap;align-items:center;gap:8px}\n.slim-rsv-actions button{min-height:34px;padding:6px 13px;cursor:pointer}.slim-rsv-hint{font-size:12px;color:#c9d0de}\n.slim-rsv-details{margin-top:11px;border-top:1px solid #3c4b61;padding-top:9px}.slim-rsv-details summary{font-size:12px;color:#aabdd6;cursor:pointer}\n.slim-rsv-technical{font-size:12px;color:#bbc9dc;line-height:1.7;overflow-wrap:anywhere;padding-top:8px}.slim-rsv-empty{padding:16px;color:#c7d3e3}\n.slim-rsv-policy{margin:9px 0;color:#c6d5e9;font-size:12px;line-height:1.6}\n.slim-rsv-datetime{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-top:12px}\n.slim-rsv-clock-block{background:#152235;border:1px solid #3b516c;border-radius:7px;padding:9px 12px;min-width:0}\n.slim-rsv-clock-label{font-size:12px;color:#a4c6ee;font-weight:700}\n.slim-rsv-clock-value{font-size:19px;font-weight:800;color:#f0f5ff;font-variant-numeric:tabular-nums;line-height:1.6}\n.slim-rsv-clock-day{font-size:11px;color:#c3d2e5;overflow-wrap:anywhere}\n@media(max-width:480px){.slim-rsv-datetime{gap:6px}.slim-rsv-clock-block{padding:8px}.slim-rsv-clock-value{font-size:16px}}\n</style>");
+        PageNavigation::Apply(out, "&#20104;&#32004;&#19968;&#35239;");
+        return out;
+    }
+    std::string ReservationsJs() {
+        std::string out;
+        out += "(()=>{\n";
+        out += "'use strict';\n";
+        out += "const $ = id => document.getElementById(id);\n";
+        out += "const str = v => String(v == null ? '' : v);\n";
+        out += "const num = (v,f=0) => str(v).trim()!=='' && Number.isFinite(Number(v))?Math.trunc(Number(v)):f;\n";
+        out += "const yes = (v,f=false) => {const s=str(v).trim().toLowerCase();return s===''?f:['1','true','yes','on'].includes(s);};\n";
+        out += "const el=(tag,cls,value)=>{const x=document.createElement(tag);if(cls)x.className=cls;if(value!==undefined)x.textContent=str(value);return x;};\n";
+        out += "const CACHE='/cache/reservation/view/tasks_view_index.tsv',API='/api/reservation';\n";
+        out += "let rows=[],busy=false,lastLoadOK=false;\n";
+        out += "function parseTsv(src){const lines=str(src).replace(/^\\uFEFF/,'').split(/\\r?\\n/).filter(s=>s.trim()&&!s.startsWith('#'));if(!lines.length)return [];const fields";
+        out += "=lines.shift().split('\\t').map(v=>v.trim());return lines.map(line=>{const cols=line.split('\\t'),r={};fields.forEach((key,i)=>r[key]=cols[i]||'');return r;});}\n";
+        out += "function modeOf(r){const s=str(r.mode||r.reserveMode||r.category).toLowerCase();return s.startsWith('epg')?'epg':s==='watch'?'watch':s==='record'||s==='program'";
+        out += "?'record':s||'unknown';}\n";
+        out += "function labelMode(r){const m=modeOf(r);return m==='record'?'\351\214\262\347\224\273\344\272\210\347\264\204':m==='watch'?'\350\246\226\350\201\264\344\272\210";
+        out += "\347\264\204':m==='epg'?'EPG\345\217\226\345\276\227':m==='unknown'?'\343\202\277\343\202\271\343\202\257':m;}\n";
+        out += "function isActive(r){return yes(r.enabled,true)&&!yes(r.disabledByUser)&&!yes(r.excludeFromAuto);}\n";
+        out += "function safeIdentity(r){return num(r.kind)>0&&num(r.instance)>0;}\n";
+        out += "function fixedEpg(r){return modeOf(r)==='epg'&&[1,2].includes(num(r.kind))&&num(r.instance)<=0;}\n";
+        out += "function dateMs(date,time){const d=str(date).trim(),t=str(time).trim();if(!/^\\d{4}-\\d{2}-\\d{2}$/.test(d)||!/^\\d{1,2}:\\d{2}/.test(t))return NaN;const dt=new Date";
+        out += "(`${d}T${t.slice(0,5)}:00`);return dt.getTime();}\n";
+        out += "function broadcastState(r){const start=dateMs(r.startDate,r.startTime),end=dateMs(r.endDate,r.endTime),now=Date.now();if(!Number.isFinite(start))return 'unknown";
+        out += "';if(Number.isFinite(end)&&end<=now)return 'past';if(start<=now)return 'onair';return 'future';}\n";
+        out += "function mayEdit(r){return safeIdentity(r)&&!fixedEpg(r)&&broadcastState(r)!=='onair';}\n";
+        out += "function statusName(r){if(!isActive(r))return '\347\204\241\345\212\271';const s=broadcastState(r);if(s==='past')return '\347\265\202\344\272\206';if(s==='onair";
+        out += "')return '\346\224\276\351\200\201\344\270\255';return '\344\272\210\347\264\204\346\270\210\343\201\277';}\n";
+        out += "function statusClass(r){if(!isActive(r))return 'disabled';return broadcastState(r)==='past'?'ended':broadcastState(r)==='onair'?'onair':'enabled';}\n";
+        out += "function fmtTime(s){const m=/^(\\d{1,2}):(\\d{2})/.exec(str(s));return m?`${m[1].padStart(2,'0')}:${m[2]}`:'\346\231\202\345\210\273\344\270\215\346\230\216';}\n";
+        out += "function fmtDay(s){const m=/^(\\d{4})-(\\d{2})-(\\d{2})$/.exec(str(s));if(!m)return str(s)||'\346\227\245\344\273\230\344\270\215\346\230\216';const d=new Date(+m[";
+        out += "1],+m[2]-1,+m[3]);const days=['\346\227\245','\346\234\210','\347\201\253','\346\260\264','\346\234\250','\351\207\221','\345\234\237'];return `${+m[2]}\346\234";
+        out += "\210${+m[3]}\346\227\245\357\274\210${days[d.getDay()]}\357\274\211`;}\n";
+        out += "function showClock(v){const m=/^(\\d{1,2}):(\\d{2})/.exec(str(v));return m?`${m[1].padStart(2,'0')}:${m[2]}`:'--:--';}\n";
+        out += "function displayEnd(r){const date=str(r.endDate).trim(),time=str(r.endTime).trim();if(!/^\\d{4}-\\d{2}-\\d{2}$/.test(date)||!/^\\";
+        out += "d{1,2}:\\d{2}/.test(time))return {date:'',time:'',valid:false};const start=dateMs(r.startDate,r.startTime),end=dateMs(date,tim";
+        out += "e);if(!Number.isFinite(end)||Number.isFinite(start)&&end<=start)return {date:'',time:'',valid:false};return {date:date,time:t";
+        out += "ime,valid:true};}\n";
+        out += "const EPG_TASK_META='epg_slim_epg_tasks.json';\n";
+        out += "let epgTaskMap=new Map();\n";
+        out += "async function loadEpgTimes(){\n";
+        out += "  try{\n";
+        out += "    const response=await fetch(EPG_TASK_META+'?v='+Date.now(),{cache:'no-store',credentials:'same-origin'});\n";
+        out += "    if(!response.ok){epgTaskMap.clear();return;}\n";
+        out += "    const data=await response.json(),next=new Map();\n";
+        out += "    for(const t of Array.isArray(data.tasks)?data.tasks:[]){\n";
+        out += "      const kind=num(t.kind,-1),instance=num(t.instance,-1);\n";
+        out += "      if(kind>=0&&instance>=0)next.set(kind+':'+instance,t);\n";
+        out += "    }\n";
+        out += "    epgTaskMap=next;\n";
+        out += "  }catch(e){epgTaskMap.clear();console.warn('[SLIM] EPG task time metadata unavailable',e);}\n";
+        out += "}\n";
+        out += "function epgTaskFor(r){\n";
+        out += "  if(modeOf(r)!=='epg')return null;\n";
+        out += "  return epgTaskMap.get(num(r.kind,-1)+':'+num(r.instance,-1))||null;\n";
+        out += "}\n";
+        out += "function epgTaskClock(t){\n";
+        out += "  if(!t)return '';\n";
+        out += "  if(t.startDate&&t.startTime)return String(t.startTime).slice(0,8).endsWith(':00')?showClock(t.startTime):String(t.startTime).slice(0,8);\n";
+        out += "  if(num(t.scheduleType)===1)return '\\u6bce\\u65e5 '+showClock(t.dailyTime);\n";
+        out += "  if(num(t.scheduleType)===2)return '\\u6bce\\u6642 '+String(num(t.hourlyMinute)).padStart(2,'0')+'\\u5206';\n";
+        out += "  return '';\n";
+        out += "}\n";
+        out += "function appendTimeFields(card,r){\n";
+        out += "  const task=epgTaskFor(r),start=showClock(r.startTime),end=displayEnd(r);\n";
+        out += "  const taskStart=epgTaskClock(task),taskEnd=task&&task.endDate&&task.endTime?showClock(task.endTime):'';\n";
+        out += "  const wrap=el('div','slim-rsv-datetime');\n";
+        out += "  const begin=el('div','slim-rsv-clock-block');\n";
+        out += "  begin.append(el('div','slim-rsv-clock-label','\\u958b\\u59cb'));\n";
+        out += "  begin.append(el('div','slim-rsv-clock-value',start!=='--:--'?start:(taskStart||'\\u672a\\u78ba\\u5b9a')));\n";
+        out += "  begin.append(el('div','slim-rsv-clock-day',r.startDate?fmtDay(r.startDate):(task?.startDate?fmtDay(task.startDate):'\\u65e5\\u4ed8\\u672a\\u78ba\\u5b9a')";
+        out += "));\n";
+        out += "  const finish=el('div','slim-rsv-clock-block');\n";
+        out += "  finish.append(el('div','slim-rsv-clock-label',!end.valid&&taskEnd?'\\u8d77\\u52d5\\u8a31\\u5bb9\\u671f\\u9650':'\\u7d42\\u4e86'));\n";
+        out += "  finish.append(el('div','slim-rsv-clock-value',end.valid?showClock(end.time):(taskEnd||'\\u672a\\u78ba\\u5b9a')));\n";
+        out += "  finish.append(el('div','slim-rsv-clock-day',end.valid?fmtDay(end.date):(taskEnd?fmtDay(task.endDate):'\\u6b21\\u756a\\u7d44\\u306e\\u958b\\u59cb\\u6642\\u523b\\u3092\\u78ba\\u8a8d')));\n";
+        out += "  wrap.append(begin,finish);\n";
+        out += "  card.append(wrap);\n";
+        out += "}\n";
+        out += "function status(msg,error=false){const x=$('message');if(!x)return;x.textContent=msg;x.classList.toggle('error',error);}\n";
+        out += "function payload(r,action){const enabled=action==='enable',remove=action==='remove';return {id:str(r.dedupeKey||r.reserveKey||r.fallbackKey),kind:num(r.kind),in";
+        out += "stance:num(r.instance),mode:modeOf(r),reserveMode:modeOf(r),enabled:remove?yes(r.enabled,true):enabled,disabledByUser:remove?yes(r.disabledByUser):!enabled,excl";
+        out += "udeFromAuto:remove?yes(r.excludeFromAuto):!enabled,autoReserved:yes(r.autoReserved),dedupeKey:str(r.dedupeKey),excludeKey:str(r.excludeKey||r.dedupeKey),title:s";
+        out += "tr(r.title||r.label),titleLabel:str(r.title||r.label),serviceName:str(r.serviceName||r.service),service:str(r.serviceName||r.service),dateText:str(r.startDate),";
+        out += "timeText:str(r.timeText),startDate:str(r.startDate),startTime:str(r.startTime),endDate:str(r.endDate),endTime:str(r.endTime),space:num(r.space),networkId:num(r.";
+        out += "networkId),tsId:num(r.tsId),serviceId:num(r.serviceId),eventId:num(r.eventId),requiredTuners:num(r.requiredTuners,1),preferredTunerIndex:num(r.preferredTunerInd";
+        out += "ex,-1)};}\n";
+        out += "async function mutate(r,action,btn){if(busy||!mayEdit(r))return;const verb=action==='remove'?'\345\211\212\351\231\244':action==='enable'?'\346\234\211\345\212";
+        out += "\271\345\214\226':'\347\204\241\345\212\271\345\214\226';const name=str(r.title||r.label||'\344\272\210\347\264\204');if(!confirm(`\343\200\214${name}\343\200";
+        out += "\215\343\202\222${verb}\343\201\227\343\201\276\343\201\231\343\201\213\357\274\237`))return;busy=true;btn.disabled=true;status(`${verb}\343\201\227\343\201\246";
+        out += "\343\201\204\343\201\276\343\201\231\342\200\246`);try{const path=action==='remove'?'/remove_by_id':'/set_enabled_by_id';const form=new URLSearchParams();Object";
+        out += ".entries(payload(r,action)).forEach(([k,v])=>form.set(k,str(v)));const response=await fetch(API+path,{method:'POST',credentials:'same-origin',headers:{'Content-";
+        out += "Type':'application/x-www-form-urlencoded; charset=UTF-8'},body:form});let result;try{result=await response.json();}catch(_){throw Error('\344\272\210\347\264";
+        out += "\204API\343\201\256\345\277\234\347\255\224\343\202\222\350\252\255\343\201\277\345\217\226\343\202\214\343\201\276\343\201\233\343\202\223');}if(!response.ok||";
+        out += "!result||result.ok!==true)throw Error(str(result&&result.reason||`HTTP ${response.status}`));await load();status(`${verb}\343\201\227\343\201\276\343\201\227";
+        out += "\343\201\237\343\200\202`);document.dispatchEvent(new CustomEvent('slim-reservation-changed',{detail:{action}}));}catch(err){status(`${verb}\343\201\253\345\244";
+        out += "\261\346\225\227\343\201\227\343\201\276\343\201\227\343\201\237\357\274\232${str(err&&err.message||err)}`,true);}finally{busy=false;btn.disabled=false;draw();}";
+        out += "}\n";
+        out += "function actionButton(host,r,act,label){const b=el('button','slim-manage-action',label);b.type='button';b.disabled=!mayEdit(r);b.addEventListener('click',()=>mu";
+        out += "tate(r,act,b));host.append(b);}\n";
+        out += "function detailLine(host,key,value){if(str(value).trim())host.append(el('div','',`${key}\357\274\232${value}`));}\n";
+        out += "function makeCard(r){const card=el('article','slim-search-item slim-rsv-card');const head=el('div','slim-manage-header slim-rsv-heading');const title=el('strong";
+        out += "','slim-rsv-title',r.title||r.label||r.name||'\344\272\210\347\264\204\351\240\205\347\233\256');const state=el('span',`slim-manage-state slim-rsv-status is-${s";
+        out += "tatusClass(r)}`,statusName(r));head.append(title,state);card.append(head);\n";
+        out += "const infos=el('div','slim-rsv-info');const service=el('div','slim-rsv-service',str(r.serviceName||r.service||r.target||'\346\224\276\351\200\201\345\261\200\346\234\252\350\250\255\345\256\232'));infos.append(service);const mode=el('div','slim-rsv-mode',labelMode(r));infos.append(mode);card.append(infos);appendTimeFields(card,r);\n";
+        out += "const actions=el('div','slim-manage-actions slim-rsv-actions');if(mayEdit(r)){const active=isActive(r);actionButton(actions,r,active?'disable':'enable',active?'";
+        out += "\347\204\241\345\212\271\345\214\226':'\346\234\211\345\212\271\345\214\226');actionButton(actions,r,'remove','\345\211\212\351\231\244');}else{const why=fixedE";
+        out += "pg(r)?'\345\233\272\345\256\232EPG\343\202\277\343\202\271\343\202\257':broadcastState(r)==='onair'?'\346\224\276\351\200\201\344\270\255\343\201\256\343\201";
+        out += "\237\343\202\201\345\244\211\346\233\264\344\270\215\345\217\257':'\347\256\241\347\220\206\347\224\250ID\343\201\214\343\201\252\343\201\204\343\201\237\343";
+        out += "\202\201\350\252\255\345\217\226\345\260\202\347\224\250';actions.append(el('span','slim-rsv-hint',why));}card.append(actions);\n";
+        out += "const details=el('details','slim-manage-details slim-rsv-details');details.append(el('summary','','\347\256\241\347\220\206\346\203\205\345\240\261\343\203\273";
+        out += "\350\255\230\345\210\245\347\225\252\345\217\267'));const body=el('div','slim-rsv-technical');detailLine(body,'\343\202\277\343\202\271\343\202\257\347\250\256";
+        out += "\345\210\245',r.kind);detailLine(body,'\343\202\244\343\203\263\343\202\271\343\202\277\343\203\263\343\202\271',r.instance);detailLine(body,'Space',r.space);de";
+        out += "tailLine(body,'Network ID',r.networkId);detailLine(body,'TS ID',r.tsId);detailLine(body,'Service ID',r.serviceId);detailLine(body,'Event ID',r.eventId);detailLi";
+        out += "ne(body,'\347\231\273\351\214\262\345\205\203',r.reserveSource);detailLine(body,'\344\272\210\347\264\204\343\202\255\343\203\274',r.dedupeKey||r.reserveKey);de";
+        out += "tails.append(body);card.append(details);return card;}\n";
+        out += "function draw(){const host=$('reservationRows');if(!host)return;host.replaceChildren();const word=str($('word').value).trim().toLocaleLowerCase('ja'),filter=$('";
+        out += "state').value,mode=$('mode').value;const filtered=rows.filter(r=>(!word||[r.title,r.label,r.serviceName,r.service].some(x=>str(x).toLocaleLowerCase('ja').includ";
+        out += "es(word)))&&(filter==='all'||(filter==='enabled')===isActive(r))&&(mode==='all'||modeOf(r)===mode));$('count').textContent=`${filtered.length}\344\273\266 / ";
+        out += "\345\205\250${rows.length}\344\273\266`;\n";
+        out += "filtered.sort((a,b)=>{const aMs=dateMs(a.startDate,a.startTime),bMs=dateMs(b.startDate,b.startTime);if(Number.isFinite(aMs)&&Number.isFinite(bMs))return aMs-bMs";
+        out += ";if(Number.isFinite(aMs))return -1;if(Number.isFinite(bMs))return 1;return 0;});const frag=document.createDocumentFragment();let lastDay='';for(const r of filte";
+        out += "red.slice(0,500)){const day=str(r.startDate)||'\346\227\245\344\273\230\344\270\215\346\230\216';if(day!==lastDay){const h=el('h2','slim-rsv-day',fmtDay(day));f";
+        out += "rag.append(h);lastDay=day;}frag.append(makeCard(r));}host.append(frag);if(!filtered.length)host.append(el('p','slim-rsv-empty',lastLoadOK?'\346\235\241\344\273";
+        out += "\266\343\201\253\344\270\200\350\207\264\343\201\231\343\202\213\344\272\210\347\264\204\343\201\257\343\201\202\343\202\212\343\201\276\343\201\233\343\202\223";
+        out += "\343\200\202':'\344\272\210\347\264\204\346\203\205\345\240\261\343\202\222\350\252\255\343\201\277\350\276\274\343\202\201\343\201\246\343\201\204\343\201\276";
+        out += "\343\201\233\343\202\223\343\200\202'));if(filtered.length>500)host.append(el('p','slim-rsv-hint','\345\205\210\351\240\255500\344\273\266\343\201\256\343\201";
+        out += "\277\350\241\250\347\244\272\343\201\227\343\201\246\343\201\204\343\201\276\343\201\231\343\200\202\346\244\234\347\264\242\346\235\241\344\273\266\343\202\222";
+        out += "\347\265\236\343\201\243\343\201\246\343\201\217\343\201\240\343\201\225\343\201\204\343\200\202'));}\n";
+        out += "async function load(){try{const res=await fetch(`${CACHE}?v=${Date.now()}`,{cache:'no-store',credentials:'same-origin'});if(!res.ok)throw Error(`HTTP ${res.stat";
+        out += "us}`);rows=parseTsv(await res.text());await loadEpgTimes();lastLoadOK=true;status('\344\272\210\347\264\204\344\270\200\350\246\247\343\202\222\346\233\264\346\226\260\343\201\227";
+        out += "\343\201\276\343\201\227\343\201\237\343\200\202');draw();}catch(err){lastLoadOK=false;status('\344\272\210\347\264\204\346\203\205\345\240\261\343\201\256\350";
+        out += "\252\255\343\201\277\350\276\274\343\201\277\343\201\253\345\244\261\346\225\227\343\201\227\343\201\276\343\201\227\343\201\237\357\274\232'+str(err&&err.messa";
+        out += "ge||err),true);draw();}}\n";
+        out += "$('reload').addEventListener('click',load);$('word').addEventListener('input',draw);$('state').addEventListener('change',draw);$('mode').addEventListener('chang";
+        out += "e',draw);load();\n";
+        out += "})();\n";
+        return out;
+    }
+}

@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "TsStreamTypes.hpp"
+#include "TscepgTsOutputFilterPort.hpp"
 
 class IBonDriver2;
 
@@ -119,6 +120,10 @@ public:
         // TS機能用は StartTsCapture() から Start() へ流す。
         StartPurpose purpose = StartPurpose::ReservationRecord;
 
+        // 内部予約録画のみ、プラグインDLLがあれば加工経路を使用する。
+        // 非導入時は従来の生TS保存。TS単体キャプチャは対象外。
+        bool enableTsOutputPlugin = true;
+
         // 受信したTSブロックを照合・解析側へ渡すための入口。
         //
         // 予約録画:
@@ -183,6 +188,7 @@ public:
         bool signalLockOk = false;
 
         bool noDataTimeout = false;
+        bool outputPluginActive = false;
 
         std::uint64_t bytesWritten = 0;
         std::uint64_t packetsWritten = 0;
@@ -244,6 +250,7 @@ private:
 
         StartPurpose purpose = StartPurpose::ReservationRecord;
         PacketCallback onPackets;
+        TscepgTsOutputFilterPort outputPort{};
 
         mutable std::mutex statMutex;
         Result stat{};

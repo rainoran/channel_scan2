@@ -16,6 +16,10 @@ https://github.com/rainoran/TunerBridgePlugin
 テストチューナー
 Digital Devices MAX M4v1
 
+
+1.03
+EPG取得の不具合修正
+
 1.02
 32bitでも使えるように改良
 1.01

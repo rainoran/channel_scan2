@@ -91,7 +91,7 @@
       <ConformanceMode>true</ConformanceMode>
       <LanguageStandard>stdcpplatest</LanguageStandard>
       <LanguageStandard_C>stdclatest</LanguageStandard_C>
-      <AdditionalOptions>/source-charset:utf-8 /w34296 /w14547 /w14548 /w14549 /w14555 /w34800 /Zc:__cplusplus %(AdditionalOptions)</AdditionalOptions>
+      <AdditionalOptions>/utf-8 /w34296 /w14547 /w14548 /w14549 /w14555 /w34800 /Zc:__cplusplus %(AdditionalOptions)</AdditionalOptions>
       <AdditionalIncludeDirectories>C:\json-develop\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
       <StringPooling>true</StringPooling>
@@ -113,7 +113,7 @@
       <ConformanceMode>true</ConformanceMode>
       <LanguageStandard>stdcpplatest</LanguageStandard>
       <LanguageStandard_C>stdclatest</LanguageStandard_C>
-      <AdditionalOptions>/source-charset:utf-8 /w34296 /w14547 /w14548 /w14549 /w14555 /w34800 /Zc:__cplusplus %(AdditionalOptions)</AdditionalOptions>
+      <AdditionalOptions>/utf-8 /w34296 /w14547 /w14548 /w14549 /w14555 /w34800 /Zc:__cplusplus %(AdditionalOptions)</AdditionalOptions>
       <AdditionalIncludeDirectories>C:\json-develop\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
       <StringPooling>true</StringPooling>
@@ -134,7 +134,7 @@
       <ConformanceMode>true</ConformanceMode>
       <LanguageStandard>stdcpplatest</LanguageStandard>
       <LanguageStandard_C>stdclatest</LanguageStandard_C>
-      <AdditionalOptions>/source-charset:utf-8 /w34296 /w14547 /w14548 /w14549 /w14555 /w34800 /Zc:__cplusplus %(AdditionalOptions)</AdditionalOptions>
+      <AdditionalOptions>/utf-8 /w34296 /w14547 /w14548 /w14549 /w14555 /w34800 /Zc:__cplusplus %(AdditionalOptions)</AdditionalOptions>
       <AdditionalIncludeDirectories>C:\json-develop\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
       <StringPooling>true</StringPooling>
@@ -156,7 +156,7 @@
       <ConformanceMode>true</ConformanceMode>
       <LanguageStandard>stdcpplatest</LanguageStandard>
       <LanguageStandard_C>stdclatest</LanguageStandard_C>
-      <AdditionalOptions>/source-charset:utf-8 /w34296 /w14547 /w14548 /w14549 /w14555 /w34800 /Zc:__cplusplus %(AdditionalOptions)</AdditionalOptions>
+      <AdditionalOptions>/utf-8 /w34296 /w14547 /w14548 /w14549 /w14555 /w34800 /Zc:__cplusplus %(AdditionalOptions)</AdditionalOptions>
       <AdditionalIncludeDirectories>C:\json-develop\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
       <StringPooling>true</StringPooling>
@@ -253,12 +253,25 @@
     <ClInclude Include="EpgHtmlPortal_SwitchScript.hpp" />
     <ClInclude Include="EpgHtmlPortal_Template.hpp" />
     <ClInclude Include="EpgHtmlSlim.hpp" />
+    <ClInclude Include="EpgHtmlSlim_Common.hpp" />
+    <ClInclude Include="EpgHtmlSlim_DayData.hpp" />
+    <ClInclude Include="EpgHtmlSlim_EitReader.hpp" />
+    <ClInclude Include="EpgHtmlSlim_FeaturePages.hpp" />
+    <ClInclude Include="EpgHtmlSlim_index.hpp" />
+    <ClInclude Include="EpgHtmlSlim_LogPage.hpp" />
+    <ClInclude Include="EpgHtmlSlim_Navigation.hpp" />
+    <ClInclude Include="EpgHtmlSlim_PageNavigation.hpp" />
+    <ClInclude Include="EpgHtmlSlim_ReservationPage.hpp" />
+    <ClInclude Include="EpgHtmlSlim_ReservationSwitch.hpp" />
+    <ClInclude Include="EpgHtmlSlim_ServiceMap.hpp" />
+    <ClInclude Include="EpgHtmlSlim_Timetable.hpp" />
     <ClInclude Include="EpgHtmlWriter.hpp" />
     <ClInclude Include="EpgIdSortUnit.hpp" />
     <ClInclude Include="EpgManualTab.hpp" />
     <ClInclude Include="EpgMergeUnit.hpp" />
     <ClInclude Include="EpgModel.hpp" />
     <ClInclude Include="EpgPortalReservationApiServer.hpp" />
+    <ClInclude Include="EpgProgramHighlights.hpp" />
     <ClInclude Include="EpgTaskController.hpp" />
     <ClInclude Include="Epg_archive_save.hpp" />
     <ClInclude Include="FilterManager.hpp" />
@@ -273,6 +286,7 @@
     <ClInclude Include="ITSFilter.hpp" />
     <ClInclude Include="MainUI.hpp" />
     <ClInclude Include="MathOps.h" />
+    <ClInclude Include="MemoryBudgetManager.hpp" />
     <ClInclude Include="Memory_policy.hpp" />
     <ClInclude Include="MPMCRingBuffer.hpp" />
     <ClInclude Include="MultiTunerTaskRunner.hpp" />
@@ -341,6 +355,8 @@
     <ClInclude Include="TSBufferConstants.hpp" />
     <ClInclude Include="TSBufferManager.h" />
     <ClInclude Include="TSBufferStatus.hpp" />
+    <ClInclude Include="TscepgTsOutputFilterPort.hpp" />
+    <ClInclude Include="TscepgTsOutputPluginApi.hpp" />
     <ClInclude Include="TSDTFilter.hpp" />
     <ClInclude Include="TSMPMCRingBuffer.hpp" />
     <ClInclude Include="TsPacketCapture.hpp" />
@@ -455,9 +471,20 @@
     <ClCompile Include="EpgHtmlPortal_SwitchScript.cpp" />
     <ClCompile Include="EpgHtmlPortal_Template.cpp" />
     <ClCompile Include="EpgHtmlSlim.cpp" />
+    <ClCompile Include="EpgHtmlSlim_Common.cpp" />
+    <ClCompile Include="EpgHtmlSlim_DayData.cpp" />
+    <ClCompile Include="EpgHtmlSlim_EitReader.cpp" />
+    <ClCompile Include="EpgHtmlSlim_FeaturePages.cpp" />
+    <ClCompile Include="EpgHtmlSlim_index.cpp" />
+    <ClCompile Include="EpgHtmlSlim_Navigation.cpp" />
+    <ClCompile Include="EpgHtmlSlim_ReservationPage.cpp" />
+    <ClCompile Include="EpgHtmlSlim_ReservationSwitch.cpp" />
+    <ClCompile Include="EpgHtmlSlim_ServiceMap.cpp" />
+    <ClCompile Include="EpgHtmlSlim_Timetable.cpp" />
     <ClCompile Include="EpgHtmlWriter.cpp" />
     <ClCompile Include="EpgManualTab.cpp" />
     <ClCompile Include="EpgPortalReservationApiServer.cpp" />
+    <ClCompile Include="EpgProgramHighlights.cpp" />
     <ClCompile Include="FilterManager.cpp" />
     <ClCompile Include="GuiDebugLogPipe.cpp" />
     <ClCompile Include="GuiMain.cpp" />
@@ -466,6 +493,7 @@
     <ClCompile Include="main.cpp" />
     <ClCompile Include="MainUI.cpp" />
     <ClCompile Include="MathOps.cpp" />
+    <ClCompile Include="MemoryBudgetManager.cpp" />
     <ClCompile Include="Memory_policy.cpp" />
     <ClCompile Include="MultiTunerTaskRunner.cpp" />
     <ClCompile Include="NBITFilter.cpp" />
@@ -525,6 +553,7 @@
     <ClCompile Include="TSBuffer.cpp" />
     <ClCompile Include="TSBufferManager.cpp" />
     <ClCompile Include="PATFilter.cpp" />
+    <ClCompile Include="TscepgTsOutputFilterPort.cpp" />
     <ClCompile Include="TSDTFilter.cpp" />
     <ClCompile Include="TsPacketCapture.cpp" />
     <ClCompile Include="TSParser.cpp" />

@@ -42,6 +42,9 @@ public:
         bool startSucceeded = false;
         bool stopSucceeded = false;
         bool anyFailure = false;
+        bool handoffStopped = false;
+        bool hasEntrySnapshot = false;
+        TaskListManager::TaskEntry entrySnapshot{};
 
         std::wstring title;
         std::wstring serviceName;
@@ -77,6 +80,15 @@ public:
     void OnRecStart(int tunerIndex, IBonDriver2* bon, const TimeKeeper::TaskRequest& req);
     void OnRecStop(int tunerIndex, IBonDriver2* bon, const TimeKeeper::TaskRequest& req);
 
+    // MainUI calls these before acquiring/releasing a reservation lease.
+    bool CanStartReservation(const TimeKeeper::TaskRequest& req) const;
+    bool TryStopForConsecutivePrepare(int tunerIndex,
+        std::uint32_t previousInstance,
+        const TimeKeeper::TaskRequest& req);
+    bool CanReleaseReservationTunerLease(std::uint32_t instance) const;
+    // MainUI の予約実行ロック内で Prepare / Start の直後に呼ぶ。
+    bool ShouldReleaseFailedInternalRecordLease(std::uint32_t instance) const;
+
     void Reset() noexcept;
 
 private:
@@ -87,10 +99,10 @@ private:
     static std::wstring SafeTitle_(const TaskListManager::TaskEntry& entry);
     static std::wstring SafeService_(const TaskListManager::TaskEntry& entry);
     static std::wstring ModeLabel_(const TaskListManager::TaskEntry& entry);
-    static void WriteSystemStartLog_(const TaskListManager::TaskEntry& entry,int tunerIndex,const Reservation_ExecutionSettings& settings);
+    static void WriteSystemStartLog_(const TaskListManager::TaskEntry& entry, int tunerIndex, const Reservation_ExecutionSettings& settings);
     static void WriteSystemSelectedLog_(const TaskListManager::TaskEntry& entry);
     static void WriteSystemEndLog_(const TaskListManager::TaskEntry& entry, bool succeeded);
-    static void WriteSystemFailLog_(const TaskListManager::TaskEntry& entry,const wchar_t* stage,const std::wstring& reason);
+    static void WriteSystemFailLog_(const TaskListManager::TaskEntry& entry, const wchar_t* stage, const std::wstring& reason);
 
     Reservation_TvTestController BuildTvTestController_(
         int tunerIndex,
